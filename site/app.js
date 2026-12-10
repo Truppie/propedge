@@ -122,7 +122,7 @@
       const flags = (r.flags || "").split(" ").filter(Boolean).map((f) => `<span class="flag">${esc(f)}</span>`).join(" ");
       const scale = r.team_scale == null ? "–" : `×${r.team_scale.toFixed(2)}`;
       return `<tr tabindex="0" data-i="${state.rows.indexOf(r)}">
-        <td class="pl"><b>${esc(r.player)}</b><span>${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(r.game)}</span></td>
+        <td class="pl"><b>${esc(r.player)}</b><span>${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(r.team && r.opp ? `${r.team} vs ${r.opp}` : r.game)}</span></td>
         <td class="mk"><b>${esc(label(r.league, r.stat))}</b><span>over ${fmtN(r.line)}</span></td>
         <td>${r.venue === "kalshi" ? "Kalshi" : "Polymarket"}</td>
         <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td>

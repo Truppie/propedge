@@ -12,6 +12,7 @@ LEAGUES = {
     "nba": ("basketball", "nba"),
     "nfl": ("football", "nfl"),
     "nhl": ("hockey", "nhl"),
+    "cfb": ("football", "college-football"),
 }
 
 SEARCH_URL = "https://site.web.api.espn.com/apis/common/v3/search"
@@ -38,6 +39,15 @@ STATS = {
         "ppp": "Power-play points", "toi": "Time on ice (min)",
         "saves": "Saves (goalie)", "ga": "Goals against (goalie)", "sa": "Shots against (goalie)",
     },
+}
+
+# College football: Kalshi lists team props (see teams.py); player props use the NFL stat set.
+STATS["cfb"] = {
+    "team_pts": "Team points", "team_rush_yds": "Team rushing yards", "team_pass_yds": "Team passing yards",
+    "team_yds": "Team total yards", "team_rush_att": "Team rushing attempts", "team_rec": "Team receptions",
+    "team_td": "Team touchdowns", "team_rush_td": "Team rushing TDs", "team_rec_td": "Team receiving TDs",
+    "team_fg": "Team field goals", "team_to": "Team turnovers", "team_def_int": "Team defensive interceptions",
+    **STATS["nfl"],
 }
 
 # Friendly names a user (or a market title) might use -> canonical key, per league.
@@ -72,6 +82,16 @@ ALIASES = {
         "saves": "saves", "goalie saves": "saves", "goals against": "ga", "ga": "ga", "shots against": "sa",
         "toi": "toi", "time on ice": "toi",
     },
+}
+
+
+ALIASES["cfb"] = {
+    **ALIASES["nfl"],
+    "team points": "team_pts", "points scored": "team_pts", "team rushing yards": "team_rush_yds",
+    "team passing yards": "team_pass_yds", "team receiving yards": "team_pass_yds", "team total yards": "team_yds",
+    "team rushing attempts": "team_rush_att", "team receptions": "team_rec", "team touchdowns": "team_td",
+    "team rushing touchdowns": "team_rush_td", "team receiving touchdowns": "team_rec_td",
+    "team field goals": "team_fg", "team turnovers": "team_to", "team interceptions": "team_def_int",
 }
 
 
@@ -199,7 +219,7 @@ def _derive(league: str, r: dict) -> dict | None:
             "pra": pts + reb + ast, "pr": pts + reb, "pa": pts + ast, "ra": reb + ast,
             "stocks": stl + blk, "dd": 1.0 if tens >= 2 else 0.0, "td": 1.0 if tens >= 3 else 0.0,
         }
-    if league == "nfl":
+    if league in ("nfl", "cfb"):
         d = {
             "pass_cmp": g("completions"), "pass_att": g("passingAttempts"), "pass_yds": g("passingYards"),
             "pass_td": g("passingTouchdowns"), "ints": g("interceptions"),

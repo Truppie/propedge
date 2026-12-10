@@ -58,7 +58,21 @@ def parse_price(s: str | None) -> float | None:
     return v / 100 if v > 1 else v
 
 
-def load_player(name: str, league: str, season: int | None, playoffs: bool):
+def is_team_stat(stat: str | None) -> bool:
+    return bool(stat) and stat.startswith("team_")
+
+
+def load_player(name: str, league: str, season: int | None, playoffs: bool, team: bool = False):
+    """(Player, games) for a player, or for a college football team when team=True."""
+    if team:
+        from . import teams
+        t = teams.find_team(name)
+        if t is None:
+            return None, []
+        try:
+            return t, teams.team_game_log(t.id, season=season)
+        except RuntimeError:
+            return t, []
     p = stats.find_player(name, league)
     if p is None:
         return None, []
@@ -73,7 +87,7 @@ def role_change(games, league: str) -> float | None:
 
     NBA minutes, NHL time on ice, NFL opportunities (pass attempts + carries + targets).
     """
-    if league == "nfl":
+    if league in ("nfl", "cfb"):
         xs = [g.stats.get("pass_att", 0) + g.stats.get("rush_att", 0) + g.stats.get("targets", 0) for g in games]
         xs = [x for x in xs if x > 0]
         if len(xs) < 6:
@@ -115,9 +129,9 @@ def cmd_player(a) -> int:
     if not stat:
         print(f"Unknown stat '{a.stat}' for {a.league.upper()}. Options: {', '.join(stats.STATS[a.league])}")
         return 2
-    p, games = load_player(a.name, a.league, a.season, a.playoffs)
+    p, games = load_player(a.name, a.league, a.season, a.playoffs, team=is_team_stat(stat))
     if p is None:
-        print(f"No {a.league.upper()} player found matching '{a.name}'.")
+        print(f"No {a.league.upper()} {'team' if is_team_stat(stat) else 'player'} found matching '{a.name}'.")
         return 1
     games = [g for g in games if stat in g.stats]
     if not games:
@@ -205,10 +219,14 @@ SIM_ORDER = {
             "targets", "rec", "rec_yds", "long_rec", "rec_td", "rr_yds", "tds"],
     "nhl": ["toi", "sog", "goals", "ast", "pts", "sa", "saves", "ga"],
 }
+SIM_ORDER["cfb"] = ["team_pts", "team_yds", "team_rush_yds", "team_rush_att", "team_pass_yds", "team_rec",
+                    "team_td", "team_rush_td", "team_rec_td", "team_fg", "team_to", "team_def_int"] + SIM_ORDER["nfl"]
 
 
 def cmd_sim(a) -> int:
-    p, games = load_player(a.name, a.league, a.season, a.playoffs)
+    team = a.league == "cfb" and (a.team or any(is_team_stat(stats.resolve_stat("cfb", part.split("=")[0]) or "")
+                                                for part in (a.lines or "").split(",") if "=" in part))
+    p, games = load_player(a.name, a.league, a.season, a.playoffs, team=team)
     if p is None or not games:
         print(f"No {a.league.upper()} games found for '{a.name}'.")
         return 1
@@ -281,10 +299,12 @@ def run_scan(a):
     players = sorted({(m.league, m.player) for m in mkts})
     print(f"{len(mkts)} markets across {len(players)} players; loading game logs …", file=sys.stderr)
 
+    team_keys = {(m.league, m.player) for m in mkts if is_team_stat(m.stat)}
+
     def load(key):
         lg, name = key
         try:
-            return key, load_player(name, lg, None, False)
+            return key, load_player(name, lg, None, False, team=key in team_keys)
         except Exception as e:  # network hiccup on one player shouldn't kill the scan
             return key, (None, str(e))
 
@@ -580,6 +600,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sim", help="simulate a player's next game: full stat projection")
     p.add_argument("name")
+    p.add_argument("--team", action="store_true", help="college football: NAME is a team (team props)")
     p.add_argument("--league", "-l", choices=LEAGUE_CHOICES, required=True)
     p.add_argument("--lines", help='optional lines to price, e.g. "pts=27.5,reb=11.5,threes=2.5"')
     p.add_argument("--date", help="game date YYYY-MM-DD (default: next game)")

@@ -18,7 +18,7 @@ from .stats import LEAGUES
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard"
 
 # Typical SD of the final margin around the closing spread (points / goals).
-MARGIN_SD = {"nba": 12.0, "nfl": 13.5, "nhl": 2.3}
+MARGIN_SD = {"nba": 12.0, "nfl": 13.5, "nhl": 2.3, "cfb": 15.5}
 
 
 @dataclass
@@ -36,7 +36,10 @@ class Context:
 
 def _scoreboard(league: str, d: date) -> list[dict]:
     sport, lg = LEAGUES[league]
-    data = get_json(SCOREBOARD.format(sport=sport, league=lg), {"dates": d.strftime("%Y%m%d")}, ttl=600)
+    params = {"dates": d.strftime("%Y%m%d")}
+    if league == "cfb":
+        params.update(groups=80, limit=400)   # all FBS games, not just the featured ones
+    data = get_json(SCOREBOARD.format(sport=sport, league=lg), params, ttl=600)
     return data.get("events", []) or []
 
 
@@ -54,7 +57,7 @@ def _parse(league: str, comp: dict, team_id: str, d: date) -> Context | None:
     total = float(odds["overUnder"])
     details = str(odds.get("details") or "")
     provider = (odds.get("provider") or {}).get("name", "")
-    if league in ("nba", "nfl"):
+    if league in ("nba", "nfl", "cfb"):
         home_spread = odds.get("spread")
         if home_spread is None:
             return ctx

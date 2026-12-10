@@ -122,7 +122,13 @@ def grade(h: dict, now: datetime | None = None, fetch=None, workers: int = 8) ->
     res = h["results"]
     due = [k for k, e in res.items()
            if e["status"] == "pending" and now >= _start(e.get("start"), k.split("|")[2]) + timedelta(hours=4)]
-    fetch = fetch or (lambda lg, pid: stats.game_log(pid, lg, ttl=1800))
+    def _default_fetch(lg, pid):
+        if str(pid).startswith("team-"):          # college football team props
+            from .teams import team_game_log
+            return team_game_log(pid, ttl=1800)
+        return stats.game_log(pid, lg, ttl=1800)
+
+    fetch = fetch or _default_fetch
 
     def get(key_pair):
         lg, pid = key_pair

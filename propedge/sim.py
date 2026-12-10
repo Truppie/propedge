@@ -45,6 +45,16 @@ NFL_RUSH_PER_PT = 0.015          # carries per point of margin (leading -> more)
 NHL_SOG_ELASTICITY = 0.4
 NHL_AST_ELASTICITY = 0.9
 NHL_SA_ELASTICITY = 0.5          # goalie shots faced vs opponent implied goals
+# College football team props. ASSUMPTION: league-wide defaults, like the ones above.
+CFB_YDS_ELASTICITY = 0.5         # yards vs implied team total
+CFB_TD_ELASTICITY = 1.0          # touchdowns vs implied team total
+CFB_FG_ELASTICITY = 0.5
+CFB_RUSH_PER_PT = 0.008          # rushing volume per point of final margin (leading -> run more)
+CFB_PASS_PER_PT = -0.006
+CFB_PTS_SD = 10.5                # SD of a team's points around its implied total (at ~28 points)
+CFB_SD_MULT = 1.0                # widening the yardage spread tested worse on settled markets, so 1.0
+CFB_SHRINK = 0.5                 # pull a team's per-game averages halfway to the FBS average (fitted, see README)
+CFB_AVG = {"team_rush_yds": 160.0, "team_pass_yds": 230.0, "team_yds": 390.0, "team_rush_att": 38.0, "team_rec": 19.0}
 
 
 @dataclass
@@ -143,6 +153,14 @@ def _team_scale(games, w, ctx: Context, league: str) -> tuple[float, float]:
     """(team multiplier, opponent multiplier) = implied totals / player's usual game scores."""
     if not ctx.has_line:
         return 1.0, 1.0
+    # College teams carry each game's closing line: compare the upcoming implied total with the
+    # totals they were expected to score before (less noisy than the points they happened to score).
+    lt = np.array([g.stats.get("line_team_total", np.nan) for g in games], dtype=float)
+    if (~np.isnan(lt)).sum() >= 3:
+        okl = ~np.isnan(lt)
+        base = (w[okl] * lt[okl]).sum() / w[okl].sum()
+        s = ctx.team_total / base if base > 0 else 1.0
+        return float(np.clip(s, 0.6, 1.6)), 1.0
     tp = np.array([g.team_pts if g.team_pts is not None else np.nan for g in games])
     op = np.array([g.opp_pts if g.opp_pts is not None else np.nan for g in games])
     ok = ~np.isnan(tp)
@@ -309,6 +327,60 @@ def _sim_nhl(rng, games, w, n, s, so, notes):
     return {"toi": TOI, "sog": SOG, "goals": G, "ast": A, "pts": G + A}
 
 
+def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes):
+    """College football team props: points, yards, attempts, receptions, TDs, field goals, turnovers."""
+    sw = w.sum()
+
+    def wstats(x):
+        mu = (w * x).sum() / sw
+        var = (w * (x - mu) ** 2).sum() / sw
+        n_eff = sw * sw / (w * w).sum()
+        if n_eff > 1:
+            var *= n_eff / (n_eff - 1)
+        return mu, var, n_eff
+
+    sd_m = MARGIN_SD["cfb"]
+    rush_m = np.exp(CFB_RUSH_PER_PT * margin) / np.exp(0.5 * (CFB_RUSH_PER_PT * sd_m) ** 2)
+    pass_m = np.exp(CFB_PASS_PER_PT * margin) / np.exp(0.5 * (CFB_PASS_PER_PT * sd_m) ** 2)
+    yd = s ** CFB_YDS_ELASTICITY
+    out = {}
+
+    # Points: the sportsbook's implied team total is the best available mean.
+    mu, var, ne = wstats(_col(games, "team_pts"))
+    if ctx.has_line and ctx.team_total:
+        mean = ctx.team_total
+        sd = float(np.clip(CFB_PTS_SD * np.sqrt(max(ctx.team_total, 3) / 28), 6, 14))
+        notes.append(f"points centred on the implied team total {ctx.team_total:.1f} (season avg {mu:.1f})")
+    else:
+        mean = mu
+        sd = float(np.sqrt((ne * var + 4 * CFB_PTS_SD ** 2) / (ne + 4)))
+    out["team_pts"] = np.maximum(np.rint(rng.normal(mean, sd, n)), 0)
+
+    # Yardage and volume: season profile, scaled by the line and shifted by game script.
+    for key, mult, floor_sd, lo in (
+        ("team_rush_yds", yd * rush_m, 25.0, -30), ("team_pass_yds", yd * pass_m, 25.0, 0),
+        ("team_yds", yd * (0.5 * rush_m + 0.5 * pass_m), 35.0, 0),
+        ("team_rush_att", s ** 0.2 * rush_m, 3.0, 0), ("team_rec", s ** 0.3 * pass_m, 2.5, 0),
+    ):
+        mu, var, ne = wstats(_col(games, key))
+        mu = (1 - CFB_SHRINK) * mu + CFB_SHRINK * CFB_AVG[key]
+        sd = max(float(np.sqrt(var * (1 + 1 / max(ne, 1)))), floor_sd) * CFB_SD_MULT
+        out[key] = np.maximum(np.rint(rng.normal(mu * mult, sd)), lo)
+
+    # Scoring counts (each a negative binomial around the scaled season rate), kept consistent:
+    # team TDs = rushing TDs + receiving TDs + other (defense / special teams) TDs.
+    td_m = s ** CFB_TD_ELASTICITY
+    rtd = _volume(rng, _col(games, "team_rush_td"), w, n, td_m * rush_m)
+    ctd = _volume(rng, _col(games, "team_rec_td"), w, n, td_m * pass_m)
+    other = np.maximum(_col(games, "team_td") - _col(games, "team_rush_td") - _col(games, "team_rec_td"), 0)
+    otd = _volume(rng, other, w, n, 1.0)
+    out.update(team_rush_td=rtd, team_rec_td=ctd, team_td=rtd + ctd + otd,
+               team_fg=_volume(rng, _col(games, "team_fg"), w, n, s ** CFB_FG_ELASTICITY),
+               team_to=_volume(rng, _col(games, "team_to"), w, n, 1.0),
+               team_def_int=_volume(rng, _col(games, "team_def_int"), w, n, 1.0))
+    return out
+
+
 # ----------------------------------------------------------------- entry point
 
 def simulate(games, league: str, ctx: Context | None = None, n_sims: int = 20000,
@@ -324,8 +396,10 @@ def simulate(games, league: str, ctx: Context | None = None, n_sims: int = 20000
     notes = []
     if league == "nba":
         samples = _sim_nba(rng, games, w, n_sims, s, margin, notes)
-    elif league == "nfl":
+    elif league == "nfl" or (league == "cfb" and "team_pts" not in games[-1].stats):
         samples = _sim_nfl(rng, games, w, n_sims, s, margin, notes)
+    elif league == "cfb":
+        samples = _sim_team(rng, games, w, n_sims, s, ctx, margin, notes)
     else:
         samples = _sim_nhl(rng, games, w, n_sims, s, so, notes)
     return SimResult(samples=samples, n_sims=n_sims, context=ctx, scale=s, notes=notes)

@@ -1,6 +1,6 @@
 # propedge
 
-Compare NFL, NBA and NHL player-prop lines on **Kalshi** and **Polymarket** with what each
+Compare NFL, NBA, NHL and college football prop lines on **Kalshi** and **Polymarket** with what each
 player has actually done this season, and rank the markets where the two disagree most.
 
 ```
@@ -226,6 +226,44 @@ profitability.
 * **NBA:** `pts reb ast threes stl blk tov ftm pra pr pa ra stocks dd td min`
 * **NFL:** `pass_yds pass_td pass_att pass_cmp ints rush_yds rush_att rush_td rec targets rec_yds rec_td rr_yds tds long_rec`
 * **NHL:** `goals ast pts sog ppp toi saves ga sa`
+
+## College football
+
+Neither venue offers college football **player** props, so the college coverage is mostly team props:
+
+* **Kalshi:** lists **team props** such as team points scored and team rushing yards, which go up
+  game by game during the season and for bowls.
+* **Polymarket:** has only game lines.
+
+The `cfb` league prices Kalshi's team props, and picks up college player props automatically if either venue lists them.
+
+```bash
+python -m propedge scan -l cfb
+python -m propedge sim "Navy" -l cfb --team --lines "team_pts=20.5,team_rush_yds=249.5"
+python -m propedge player "Texas" -l cfb -s team_rush_yds --line 149.5
+```
+
+Team stats come from ESPN box scores. Each game's closing DraftKings line is stored alongside, so a
+team's usual expected score is known.
+
+* **Points** are centered on the upcoming game's implied team total.
+* **Yards and volume** come from the team's games, scaled by the implied total vs. its usual
+  expected total and shifted by game script (a favorite runs more).
+* **Shrinkage:** each team's averages are pulled halfway to the FBS average.
+
+That shrinkage setting won a walk-forward test on **1,000 settled Kalshi team-rushing-yard markets**.
+Each market was predicted using only the team's earlier games and the real closing line. Lower Brier is better:
+
+| | Brier |
+|---|---|
+| Simulation, shrink ½ (used) | **0.174** |
+| Stat model | 0.181 |
+| Simulation, no shrink | 0.183 |
+| Constant, with hindsight | 0.214 |
+
+ESPN's box-score rushing yards matched Kalshi's settlement on all 1,000 markets. The model still leans
+slightly toward the over in that sample: it predicted 36% overs on average, and 31% happened. Team
+points mostly echo the sportsbook line, so expect little edge there.
 
 ## How the simulation works (default model)
 

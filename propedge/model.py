@@ -18,7 +18,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-NORMAL_STATS = {"pass_yds", "rush_yds", "min", "toi"}
+NORMAL_STATS = {"pass_yds", "rush_yds", "min", "toi",
+                "team_pts", "team_rush_yds", "team_pass_yds", "team_yds", "team_rush_att", "team_rec"}
 # Non-negative and right-skewed (a few big games): gamma fits the tail far better than a normal.
 GAMMA_STATS = {"rec_yds", "rr_yds", "long_rec"}
 P_MIN, P_MAX = 0.01, 0.99   # never claim certainty from a season of box scores

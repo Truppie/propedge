@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>propedge · player props vs. season stats</title>
-<meta name="description" content="NFL, NBA and NHL player-prop markets on Kalshi and Polymarket, priced by a game simulation built from this season's stats.">
+<meta name="description" content="NFL, NBA, NHL and college football prop markets on Kalshi and Polymarket, priced by a game simulation built from this season's stats.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
   <header class="top">
     <div class="brand">
       <h1>propedge</h1>
-      <p class="sub">Kalshi &amp; Polymarket player props vs. a game simulation built from this season's stats</p>
+      <p class="sub">Kalshi &amp; Polymarket props for the NFL, NBA, NHL and college football vs. a game simulation built from this season's stats</p>
     </div>
     <div class="top-right">
       <span id="updated" class="muted">Loading…</span>
@@ -91,7 +91,7 @@
       <div class="pb-filters">
         <div class="f"><span>League</span>
           <div class="seg" role="group" aria-label="League" id="pb-league">
-            <button type="button" data-v="all" class="on">All</button><button type="button" data-v="nba">NBA</button><button type="button" data-v="nfl">NFL</button><button type="button" data-v="nhl">NHL</button>
+            <button type="button" data-v="all" class="on">All</button><button type="button" data-v="nba">NBA</button><button type="button" data-v="nfl">NFL</button><button type="button" data-v="nhl">NHL</button><button type="button" data-v="cfb">CFB</button>
           </div></div>
         <label class="f"><span>Venue</span><select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
         <label class="f"><span>Games</span><select id="pb-when"><option value="all" selected>Any upcoming</option><option value="today">Today only</option><option value="3">Next 3 days</option></select></label>
@@ -118,7 +118,7 @@
       <button type="button" data-v="all" class="on">All</button>
       <button type="button" data-v="nba">NBA</button>
       <button type="button" data-v="nfl">NFL</button>
-      <button type="button" data-v="nhl">NHL</button>
+      <button type="button" data-v="nhl">NHL</button><button type="button" data-v="cfb">CFB</button>
     </div>
     <div class="seg" role="group" aria-label="Venue" id="f-venue">
       <button type="button" data-v="all" class="on">Both</button>
@@ -139,7 +139,7 @@
     <table id="props" class="props">
       <thead>
         <tr>
-          <th data-k="player">Player</th>
+          <th data-k="player">Player / team</th>
           <th data-k="stat">Market</th>
           <th data-k="venue">Venue</th>
           <th data-k="yes_ask" class="num" title="Best YES (over) bid / ask">Bid / ask</th>
@@ -208,13 +208,16 @@
 <dialog id="about" class="about">
   <form method="dialog"><button class="icon-btn close" aria-label="Close">✕</button></form>
   <h2>How it works</h2>
-  <p>Every open NFL, NBA and NHL player-prop market on Kalshi and Polymarket is priced by simulating the
-    player's next game 10,000 times from this season's ESPN game logs.</p>
+  <p>Every open NFL, NBA and NHL player-prop market, and every college football team prop, on Kalshi and
+    Polymarket is priced by simulating the next game 10,000 times from this season's ESPN game logs.</p>
   <ul>
     <li><b>NBA:</b> minutes → per-minute 2s, 3s, free throws, rebounds, assists… Points, combos and
       double-doubles come from the same simulated game.</li>
     <li><b>NFL:</b> attempts / carries / targets → completions / catches → yards per catch → TDs.</li>
     <li><b>NHL:</b> ice time → shots → goals via shooting %, plus assists; goalies: shots faced → saves.</li>
+    <li><b>College football:</b> Kalshi lists team props (points scored, rushing yards). Points are centred on the
+      sportsbook's implied team total; yards come from the team's box scores, scaled by the line and pulled halfway
+      to the FBS average (that setting scored best on 1,000 settled Kalshi markets).</li>
   </ul>
   <p>Recent games weigh more (10-game half-life). The DraftKings total and spread (via ESPN) scale the
     simulation: the implied team total moves production, and the spread drives blowout and game-script

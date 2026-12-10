@@ -24,6 +24,8 @@ SHOW = {
             "rec", "targets", "rec_yds", "long_rec", "rec_td", "rr_yds", "tds"],
     "nhl": ["sog", "goals", "ast", "pts", "saves", "sa", "ga", "toi"],
 }
+SHOW["cfb"] = ["team_pts", "team_rush_yds", "team_pass_yds", "team_yds", "team_rush_att", "team_rec", "team_td",
+               "team_rush_td", "team_rec_td", "team_fg", "team_to", "team_def_int"] + SHOW["nfl"]
 
 
 def _clean(x):

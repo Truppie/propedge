@@ -32,9 +32,16 @@ KALSHI_SERIES = {
         "KXNHLPTS": "pts", "KXNHLGOAL": "goals", "KXNHLAST": "ast", "KXNHLSAVE": "saves",
         "KXNHLSOG": "sog",
     },
+    # College football: Kalshi only lists team props ("Texas: 50+ rushing yards", "Navy over 6.5 points scored").
+    "cfb": {
+        "KXNCAAFTEAMTOTAL": "team_pts", "KXNCAAFTEAMRSHYDS": "team_rush_yds", "KXNCAAFTEAMRECYDS": "team_pass_yds",
+        "KXNCAAFTEAMYDS": "team_yds", "KXNCAAFTEAMRSHATT": "team_rush_att", "KXNCAAFTEAMREC": "team_rec",
+        "KXNCAAFTEAMTD": "team_td", "KXNCAAFTEAMRSHTD": "team_rush_td", "KXNCAAFTEAMRECTD": "team_rec_td",
+        "KXNCAAFTEAMFG": "team_fg", "KXNCAAFTEAMTO": "team_to", "KXNCAAFTEAMINT": "team_def_int",
+    },
 }
 
-POLY_SERIES = {"nba": 10345, "nfl": 12185, "nhl": 10346}
+POLY_SERIES = {"nba": 10345, "nfl": 12185, "nhl": 10346, "cfb": 12756}
 
 # Polymarket sportsMarketType -> (canonical stat, fixed line or None to read the market's line)
 POLY_TYPES = {
@@ -60,6 +67,8 @@ POLY_TYPES = {
         "power_play_points": ("ppp", None),
     },
 }
+# Polymarket college football has only game lines today; if it adds player props they use the NFL names.
+POLY_TYPES["cfb"] = dict(POLY_TYPES["nfl"])
 
 _MONTHS = {m: i for i, m in enumerate(
     ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], 1)}
@@ -135,7 +144,13 @@ def kalshi_markets(league: str, series: list[str] | None = None, include_past: b
             data = get_json(f"{KALSHI_API}/markets", params, ttl=ttl)
             for m in data.get("markets", []):
                 title = m.get("title") or ""
-                if ":" not in title or m.get("floor_strike") is None:
+                if m.get("floor_strike") is None:
+                    continue
+                if ":" in title:
+                    player = title.split(":", 1)[0].strip()          # "Texas: 50+ rushing yards"
+                elif " over " in title:
+                    player = title.split(" over ", 1)[0].strip()     # "Navy over 6.5 points scored"
+                else:
                     continue
                 if m.get("strike_type") not in (None, "greater"):
                     continue
@@ -154,7 +169,6 @@ def kalshi_markets(league: str, series: list[str] | None = None, include_past: b
                         start = None
                 if not include_past and start and start < now:
                     continue  # (probably) already started
-                player = title.split(":", 1)[0].strip()
                 bid = _f(m.get("yes_bid_dollars"))
                 ask = _f(m.get("yes_ask_dollars"))
                 out.append(PropMarket(
