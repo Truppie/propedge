@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>propedge · player props vs. season stats</title>
+<meta name="description" content="NFL, NBA and NHL player-prop markets on Kalshi and Polymarket, priced by a game simulation built from this season's stats.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div class="brand">
+      <h1>propedge</h1>
+      <p class="sub">Kalshi &amp; Polymarket player props vs. a game simulation built from this season's stats</p>
+    </div>
+    <div class="top-right">
+      <span id="updated" class="muted">Loading…</span>
+      <button id="about-btn" class="link-btn" type="button">How it works</button>
+      <button id="theme-btn" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+    </div>
+  </header>
+
+  <p class="notice" role="note">
+    <strong>Read before trading:</strong> the model only sees box scores and the sportsbook line. It knows nothing
+    about injuries, lineups or minutes limits — a big edge usually means the market knows something.
+    Rows flagged <span class="flag">news?</span> or <span class="flag">role±</span> deserve a news check.
+    Prices are as of the update time above. Not financial advice.
+  </p>
+
+  <section class="filters" aria-label="Filters">
+    <div class="seg" role="group" aria-label="League" id="f-league">
+      <button type="button" data-v="all" class="on">All</button>
+      <button type="button" data-v="nba">NBA</button>
+      <button type="button" data-v="nfl">NFL</button>
+      <button type="button" data-v="nhl">NHL</button>
+    </div>
+    <div class="seg" role="group" aria-label="Venue" id="f-venue">
+      <button type="button" data-v="all" class="on">Both</button>
+      <button type="button" data-v="kalshi">Kalshi</button>
+      <button type="button" data-v="polymarket">Polymarket</button>
+    </div>
+    <label class="fld">Stat <select id="f-stat"><option value="">All stats</option></select></label>
+    <label class="fld">Date <select id="f-date"><option value="">All dates</option></select></label>
+    <label class="fld grow">Player <input id="f-player" type="search" placeholder="Search name…" autocomplete="off"></label>
+    <label class="fld">Min edge <input id="f-edge" type="number" value="3" step="1" min="-100" max="100"><span class="unit">¢</span></label>
+    <label class="chk"><input id="f-hide-flagged" type="checkbox" checked> Hide flagged</label>
+    <label class="chk"><input id="f-two-sided" type="checkbox" checked> Two-sided books only</label>
+  </section>
+
+  <p id="count" class="muted count"></p>
+
+  <div class="table-wrap">
+    <table id="props" class="props">
+      <thead>
+        <tr>
+          <th data-k="player">Player</th>
+          <th data-k="stat">Market</th>
+          <th data-k="venue">Venue</th>
+          <th data-k="yes_ask" class="num" title="Best YES (over) bid / ask">Bid / ask</th>
+          <th data-k="p_over" class="num" title="Simulated probability of the over">Model</th>
+          <th data-k="proj" class="num" title="Simulated mean for this game vs. season average">Proj / avg</th>
+          <th data-k="hit_l10" class="num" title="Last-10 games over this line">L10</th>
+          <th data-k="team_scale" class="num" title="Implied team total vs. the player's usual games">Game</th>
+          <th data-k="cost" class="num" title="Side and cost per $1 contract incl. taker fee">Pick</th>
+          <th data-k="edge" class="num sorted desc" title="Model probability minus cost">Edge</th>
+          <th data-k="kelly" class="num" title="Quarter-Kelly stake, % of bankroll">¼ Kelly</th>
+          <th>Flags</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="more-wrap"><button id="more" type="button" class="btn" hidden>Show more</button></div>
+
+  <footer class="foot muted">
+    Data: ESPN (stats &amp; DraftKings lines), Kalshi, Polymarket. Updated automatically by a GitHub Action.
+    Built with propedge. Not financial advice.
+  </footer>
+</div>
+
+<!-- Player drawer -->
+<div id="drawer" class="drawer viz-root" hidden>
+  <div class="drawer-scrim" data-close></div>
+  <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="d-name">
+    <button class="icon-btn close" type="button" data-close aria-label="Close">✕</button>
+    <h2 id="d-name"></h2>
+    <p id="d-context" class="muted"></p>
+    <div id="d-stats" class="chips" role="tablist" aria-label="Stat"></div>
+
+    <div class="pricer">
+      <label class="fld">Line (over =) <input id="d-line" type="number" step="0.5"></label>
+      <label class="fld">YES price <input id="d-price" type="number" step="0.01" min="0.01" max="0.99"></label>
+      <label class="fld">Fee <select id="d-fee">
+        <option value="0.07">Kalshi</option><option value="0.05">Polymarket</option><option value="0">None</option>
+      </select></label>
+    </div>
+    <div id="d-out" class="out"></div>
+
+    <figure class="chart">
+      <figcaption><span class="title" id="c1-title">Simulated outcomes</span>
+        <span class="legend"><i class="sw over"></i>Over the line <i class="sw under"></i>At or under</span></figcaption>
+      <div id="c1" class="plot"></div>
+    </figure>
+    <figure class="chart">
+      <figcaption><span class="title" id="c2-title">This season, game by game</span>
+        <span class="legend"><i class="sw over"></i>Over <i class="sw under"></i>At or under</span></figcaption>
+      <div id="c2" class="plot"></div>
+    </figure>
+
+    <details class="log">
+      <summary>Game log table</summary>
+      <div class="table-wrap"><table id="d-log" class="mini"></table></div>
+    </details>
+
+    <h3>Open markets for this player</h3>
+    <div class="table-wrap"><table id="d-markets" class="mini"></table></div>
+  </aside>
+</div>
+
+<!-- About dialog -->
+<dialog id="about" class="about">
+  <form method="dialog"><button class="icon-btn close" aria-label="Close">✕</button></form>
+  <h2>How it works</h2>
+  <p>Every open NFL, NBA and NHL player-prop market on Kalshi and Polymarket is priced by simulating the
+    player's next game 10,000 times from this season's ESPN game logs.</p>
+  <ul>
+    <li><b>NBA:</b> minutes → per-minute 2s, 3s, free throws, rebounds, assists… Points, combos and
+      double-doubles come from the same simulated game.</li>
+    <li><b>NFL:</b> attempts / carries / targets → completions / catches → yards per catch → TDs.</li>
+    <li><b>NHL:</b> ice time → shots → goals via shooting %, plus assists; goalies: shots faced → saves.</li>
+  </ul>
+  <p>Recent games weigh more (10-game half-life). The DraftKings total and spread (via ESPN) scale the
+    simulation: the implied team total moves production, and the spread drives blowout and game-script
+    effects. With no line posted, the game context is neutral.</p>
+  <p><b>Edge</b> = model probability − cost, where cost is the price of the better side plus the taker fee
+    (Kalshi 0.07·p·(1−p); Polymarket sports 0.05·p·(1−p)). <b>¼ Kelly</b> is a quarter of the Kelly stake.</p>
+  <p><b>Flags.</b> <span class="flag">role+</span>/<span class="flag">role-</span>: last-5 minutes (NBA), ice
+    time (NHL) or touches (NFL) moved ≥20% from the season. <span class="flag">news?</span>: edge ≥ 15¢, which
+    usually means the market knows something the box scores don't.</p>
+  <p class="muted">In walk-forward backtests the simulation's probabilities beat a simple curve fit and the
+    raw hit rate on nearly every stat tested, but rare events (anytime TDs, goals) stay close to coin flips,
+    and the model cannot see injuries or lineups. Not financial advice.</p>
+</dialog>
+
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

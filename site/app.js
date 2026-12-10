@@ -1,0 +1,396 @@
+/* propedge static site: reads data/props.json and data/players/*.json written by `python -m propedge export`. */
+(() => {
+  "use strict";
+  const FEE = { kalshi: 0.07, polymarket: 0.05 };
+  const P_MIN = 0.01, P_MAX = 0.99;
+  const PAGE = 100;
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+
+  const state = {
+    rows: [], meta: null, shown: PAGE, sortKey: "edge", sortDir: -1,
+    f: { league: "all", venue: "all", stat: "", date: "", player: "", minEdge: 3, hideFlagged: true, twoSided: true },
+    player: null, pstat: null, pdate: null, prow: null,
+  };
+
+  // ---------------------------------------------------------------- formatting
+  const fmtN = (x) => (x == null ? "–" : Math.abs(x - Math.round(x)) < 1e-9 ? String(Math.round(x)) : x.toFixed(1));
+  const pct = (x) => (x == null ? "–" : `${Math.round(100 * x)}%`);
+  const cents = (x) => (x == null ? "–" : `${Math.round(100 * x)}¢`);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const american = (p) => (p <= 0 || p >= 1 ? "n/a" : p >= 0.5 ? `${Math.round(-100 * p / (1 - p))}` : `+${Math.round(100 * (1 - p) / p)}`);
+  const label = (lg, k) => (state.meta?.labels?.[lg]?.[k]) || k;
+  const dshort = (d) => (d ? d.slice(5).replace("-", "/") : "");
+  function ago(iso) {
+    const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+    if (m < 1) return "just now";
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+  }
+
+  // ---------------------------------------------------------------- theme
+  const savedTheme = localStorage.getItem("propedge-theme");
+  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  $("#theme-btn").addEventListener("click", () => {
+    const dark = getComputedStyle(document.documentElement).colorScheme.includes("dark");
+    const next = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("propedge-theme", next);
+  });
+  $("#about-btn").addEventListener("click", () => $("#about").showModal());
+
+  // ---------------------------------------------------------------- load
+  fetch("data/props.json", { cache: "no-cache" })
+    .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then((d) => {
+      state.rows = d.rows; state.meta = d.meta;
+      $("#updated").textContent = `Updated ${ago(d.meta.generated_at)} · ${d.meta.markets.toLocaleString()} markets`;
+      $("#updated").title = new Date(d.meta.generated_at).toLocaleString();
+      fillSelects(); readHash(); render();
+    })
+    .catch((e) => {
+      $("#updated").textContent = "No data yet";
+      $("#count").textContent = `Couldn't load data/props.json (${e.message}). Run the GitHub Action, or "python -m propedge export" locally.`;
+    });
+
+  function fillSelects() {
+    const stats = new Map();
+    const dates = new Set();
+    for (const r of state.rows) { stats.set(r.stat, label(r.league, r.stat)); if (r.date) dates.add(r.date); }
+    const ss = $("#f-stat");
+    [...stats.entries()].sort((a, b) => a[1].localeCompare(b[1])).forEach(([k, v]) => ss.add(new Option(v, k)));
+    const ds = $("#f-date");
+    [...dates].sort().forEach((d) => ds.add(new Option(new Date(d + "T12:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }), d)));
+  }
+
+  // ---------------------------------------------------------------- filters
+  function bindSeg(id, key) {
+    $(id).addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      $$("button", $(id)).forEach((x) => x.classList.toggle("on", x === b));
+      state.f[key] = b.dataset.v; state.shown = PAGE; render();
+    });
+  }
+  bindSeg("#f-league", "league");
+  bindSeg("#f-venue", "venue");
+  const on = (id, ev, fn) => $(id).addEventListener(ev, () => { fn(); state.shown = PAGE; render(); });
+  on("#f-stat", "change", () => (state.f.stat = $("#f-stat").value));
+  on("#f-date", "change", () => (state.f.date = $("#f-date").value));
+  on("#f-player", "input", () => (state.f.player = $("#f-player").value.trim().toLowerCase()));
+  on("#f-edge", "input", () => (state.f.minEdge = parseFloat($("#f-edge").value)));
+  on("#f-hide-flagged", "change", () => (state.f.hideFlagged = $("#f-hide-flagged").checked));
+  on("#f-two-sided", "change", () => (state.f.twoSided = $("#f-two-sided").checked));
+  $("#more").addEventListener("click", () => { state.shown += PAGE; render(); });
+
+  $$("#props th[data-k]").forEach((th) => th.addEventListener("click", () => {
+    const k = th.dataset.k;
+    if (state.sortKey === k) state.sortDir *= -1; else { state.sortKey = k; state.sortDir = ["player", "stat", "venue"].includes(k) ? 1 : -1; }
+    $$("#props th").forEach((x) => x.classList.remove("sorted", "asc", "desc"));
+    th.classList.add("sorted", state.sortDir > 0 ? "asc" : "desc");
+    render();
+  }));
+
+  function filtered() {
+    const f = state.f;
+    const min = isNaN(f.minEdge) ? -Infinity : f.minEdge / 100;
+    return state.rows.filter((r) =>
+      (f.league === "all" || r.league === f.league) &&
+      (f.venue === "all" || r.venue === f.venue) &&
+      (!f.stat || r.stat === f.stat) &&
+      (!f.date || r.date === f.date) &&
+      (!f.player || r.player.toLowerCase().includes(f.player)) &&
+      r.edge >= min &&
+      (!f.hideFlagged || !r.flags) &&
+      (!f.twoSided || (r.yes_bid != null && r.yes_ask != null && r.yes_ask - r.yes_bid <= 0.15)));
+  }
+
+  function render() {
+    const k = state.sortKey, dir = state.sortDir;
+    const rows = filtered().sort((a, b) => {
+      const x = a[k], y = b[k];
+      if (x == null && y == null) return 0;
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir;
+    });
+    $("#count").textContent = `${rows.length.toLocaleString()} of ${state.rows.length.toLocaleString()} markets match. Click a row for the simulation.`;
+    const tb = $("#props tbody");
+    tb.innerHTML = rows.slice(0, state.shown).map((r, i) => {
+      const flags = (r.flags || "").split(" ").filter(Boolean).map((f) => `<span class="flag">${esc(f)}</span>`).join(" ");
+      const scale = r.team_scale == null ? "–" : `×${r.team_scale.toFixed(2)}`;
+      return `<tr tabindex="0" data-i="${state.rows.indexOf(r)}">
+        <td class="pl"><b>${esc(r.player)}</b><span>${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(r.game)}</span></td>
+        <td class="mk"><b>${esc(label(r.league, r.stat))}</b><span>over ${fmtN(r.line)}</span></td>
+        <td>${r.venue === "kalshi" ? "Kalshi" : "Polymarket"}</td>
+        <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td>
+        <td class="num">${pct(r.p_over)}</td>
+        <td class="num">${r.proj == null ? "–" : r.proj.toFixed(1)} <span class="muted">/ ${r.avg.toFixed(1)}</span></td>
+        <td class="num">${pct(r.hit_l10)}</td>
+        <td class="num">${scale}</td>
+        <td class="num"><span class="side">${r.side}</span> ${cents(r.cost)}</td>
+        <td class="num ${r.edge > 0 ? "pos" : "neg"}">${r.edge > 0 ? "+" : ""}${(100 * r.edge).toFixed(1)}¢</td>
+        <td class="num">${(100 * r.kelly / 4).toFixed(1)}%</td>
+        <td>${flags}</td></tr>`;
+    }).join("");
+    $("#more").hidden = rows.length <= state.shown;
+  }
+
+  const openRow = (tr) => { if (tr) openPlayer(state.rows[+tr.dataset.i]); };
+  $("#props tbody").addEventListener("click", (e) => openRow(e.target.closest("tr")));
+  $("#props tbody").addEventListener("keydown", (e) => { if (e.key === "Enter") openRow(e.target.closest("tr")); });
+
+  // ---------------------------------------------------------------- hash (shareable player links)
+  function readHash() {
+    const m = location.hash.match(/^#p=(\w+)-(\d+)(?:&s=(\w+))?/);
+    if (!m) return;
+    const r = state.rows.find((x) => x.league === m[1] && String(x.player_id) === m[2] && (!m[3] || x.stat === m[3]))
+      || state.rows.find((x) => x.league === m[1] && String(x.player_id) === m[2]);
+    if (r) openPlayer(r);
+  }
+
+  // ---------------------------------------------------------------- player drawer
+  const drawer = $("#drawer");
+  function closeDrawer() { drawer.hidden = true; history.replaceState(null, "", location.pathname + location.search); }
+  drawer.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) closeDrawer(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !drawer.hidden) closeDrawer(); });
+
+  async function openPlayer(row) {
+    state.prow = row; state.pstat = row.stat; state.pdate = row.date;
+    drawer.hidden = false;
+    $("#d-name").textContent = row.player;
+    $("#d-context").textContent = "Loading simulation…";
+    $("#d-out").innerHTML = ""; $("#c1").innerHTML = ""; $("#c2").innerHTML = "";
+    $("#d-line").value = row.line;
+    $("#d-price").value = row.yes_ask ?? row.yes_bid ?? "";
+    $("#d-fee").value = String(FEE[row.venue] ?? 0);
+    history.replaceState(null, "", `#p=${row.league}-${row.player_id}&s=${row.stat}`);
+    try {
+      const r = await fetch(`data/players/${row.league}-${row.player_id}.json`, { cache: "no-cache" });
+      state.player = r.ok ? await r.json() : null;
+    } catch { state.player = null; }
+    drawPlayer();
+    $(".drawer-panel").scrollTop = 0;
+    $(".drawer-panel .close").focus();
+  }
+
+  function simFor(p) {
+    if (!p || !p.sims) return null;
+    return p.sims[state.pdate] || Object.values(p.sims)[0] || null;
+  }
+
+  function drawPlayer() {
+    const p = state.player, row = state.prow;
+    const sim = simFor(p);
+    const c = sim?.context;
+    let ctx = `${row.league.toUpperCase()} · ${row.game}`;
+    if (c) {
+      const where = c.home == null ? "" : c.home ? "vs " : "@ ";
+      ctx = `${row.league.toUpperCase()} · ${dshort(c.date)} ${where}${c.opponent}`;
+      ctx += c.has_line
+        ? ` · ${c.details} · implied team total ${c.team_total.toFixed(1)} (×${c.scale.toFixed(2)} vs usual)`
+        : " · no betting line yet (neutral game context)";
+    }
+    $("#d-context").textContent = ctx;
+
+    const statsAvail = p ? Object.keys(p.labels) : [row.stat];
+    const marketStats = new Set(state.rows.filter((r) => r.league === row.league && r.player_id === row.player_id).map((r) => r.stat));
+    $("#d-stats").innerHTML = statsAvail.map((k) =>
+      `<button type="button" role="tab" data-k="${k}" class="${k === state.pstat ? "on" : ""}" aria-selected="${k === state.pstat}">${esc(p ? p.labels[k] : label(row.league, k))}${marketStats.has(k) ? " •" : ""}</button>`).join("");
+    drawStat();
+    drawMarkets();
+  }
+
+  $("#d-stats").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    state.pstat = b.dataset.k;
+    $$("#d-stats button").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", x === b); });
+    // default the line to this stat's market line if there is one, else near the season average
+    const m = state.rows.find((r) => r.league === state.prow.league && r.player_id === state.prow.player_id && r.stat === state.pstat);
+    if (m) { $("#d-line").value = m.line; $("#d-price").value = m.yes_ask ?? m.yes_bid ?? ""; $("#d-fee").value = String(FEE[m.venue] ?? 0); }
+    else {
+      const avg = state.player?.season_avg?.[state.pstat] ?? 0;
+      $("#d-line").value = Math.max(0.5, Math.round(avg) - 0.5);
+      $("#d-price").value = "";
+    }
+    drawStat();
+  });
+  ["#d-line", "#d-price", "#d-fee"].forEach((id) => $(id).addEventListener("input", drawStat));
+
+  function probOver(dist, line) {
+    let tot = 0, over = 0;
+    dist.v.forEach((v, i) => { tot += dist.c[i]; if (v > line) over += dist.c[i]; });
+    return tot ? Math.min(Math.max(over / tot, P_MIN), P_MAX) : null;
+  }
+
+  function drawStat() {
+    const p = state.player, k = state.pstat;
+    const line = parseFloat($("#d-line").value);
+    const price = parseFloat($("#d-price").value);
+    const rate = parseFloat($("#d-fee").value) || 0;
+    const sim = simFor(p);
+    const dist = sim?.dist?.[k];
+    const lab = p ? p.labels[k] : label(state.prow.league, k);
+    let pOver = null, mean = null;
+    if (dist && !isNaN(line)) {
+      pOver = probOver(dist, line);
+      let tot = 0, s = 0; dist.v.forEach((v, i) => { tot += dist.c[i]; s += v * dist.c[i]; }); mean = s / tot;
+    } else if (state.prow.stat === k && state.prow.line === line) {
+      pOver = state.prow.p_over;
+    }
+    const tiles = [];
+    const season = p?.season_avg?.[k];
+    tiles.push(tile("Simulated mean", mean == null ? "–" : mean.toFixed(1), season == null ? "" : `season avg ${season.toFixed(1)}`));
+    if (pOver != null) {
+      tiles.push(tile(`P(over ${fmtN(line)})`, pct(pOver), `fair ${pOver.toFixed(2)} · ${american(pOver)}`));
+      tiles.push(tile("P(at or under)", pct(1 - pOver), `fair ${(1 - pOver).toFixed(2)} · ${american(1 - pOver)}`));
+      if (!isNaN(price) && price > 0 && price < 1) {
+        const fee = (c) => rate * c * (1 - c);
+        const eYes = pOver - (price + fee(price)), eNo = (1 - pOver) - ((1 - price) + fee(1 - price));
+        const best = eYes >= eNo ? ["YES", eYes] : ["NO", eNo];
+        tiles.push(tile(`Edge at ${Math.round(price * 100)}¢`, `<span class="${best[1] > 0 ? "pos" : "neg"}">${best[1] > 0 ? "+" : ""}${(100 * best[1]).toFixed(1)}¢</span>`,
+          `buy ${best[0]} · NO price taken as 1 − YES`));
+      }
+    } else {
+      tiles.push(tile("P(over)", "–", "no simulation for this stat"));
+    }
+    $("#d-out").innerHTML = tiles.join("");
+
+    W = Math.max(300, Math.min(900, Math.round($("#c1").clientWidth || 640)));
+    $("#c1-title").textContent = dist ? `Simulated ${lab.toLowerCase()} — ${sim.n.toLocaleString()} games` : "Simulated outcomes (not available for this stat)";
+    $("#c1").innerHTML = dist ? histogram(dist, line, lab) : "";
+    const games = (p?.games || []).filter((g) => g.s[k] != null);
+    $("#c2-title").textContent = `${lab}, this season game by game (${games.length})`;
+    $("#c2").innerHTML = games.length ? gameBars(games, k, line) : "";
+    bindTips();
+    $("#d-log").innerHTML = games.length
+      ? `<thead><tr><th>Date</th><th>Opp</th><th>Result</th><th class="num">${esc(lab)}</th><th>vs line</th></tr></thead><tbody>${
+        games.slice().reverse().map((g) => `<tr><td>${dshort(g.d)}</td><td>${g.home ? "vs" : "@"} ${esc(g.opp)}</td><td>${esc(g.res)}</td><td class="num">${fmtN(g.s[k])}</td><td>${g.s[k] > line ? "over" : "at/under"}</td></tr>`).join("")}</tbody>`
+      : "";
+  }
+
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+
+  function drawMarkets() {
+    const row = state.prow;
+    const ms = state.rows.filter((r) => r.league === row.league && r.player_id === row.player_id)
+      .sort((a, b) => a.stat.localeCompare(b.stat) || a.line - b.line);
+    $("#d-markets").innerHTML = `<thead><tr><th>Market</th><th>Venue</th><th class="num">Bid/ask</th><th class="num">Model</th><th class="num">Edge</th><th></th></tr></thead><tbody>${
+      ms.map((r) => `<tr><td>${esc(label(r.league, r.stat))} over ${fmtN(r.line)}</td><td>${r.venue === "kalshi" ? "Kalshi" : "Polymarket"}</td>
+        <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td><td class="num">${pct(r.p_over)}</td>
+        <td class="num ${r.edge > 0 ? "pos" : "neg"}">${r.edge > 0 ? "+" : ""}${(100 * r.edge).toFixed(1)}¢ ${r.side}</td>
+        <td><a href="${esc(r.url)}" target="_blank" rel="noopener">open ↗</a></td></tr>`).join("")}</tbody>`;
+  }
+
+  // ---------------------------------------------------------------- charts (hand-drawn SVG)
+  let W = 640;
+  const H = 236, M = { t: 30, r: 12, b: 28, l: 40 };
+
+  function niceTicks(max, n = 4) {
+    if (max <= 0) return [0];
+    const raw = max / n, mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+    const out = []; for (let v = 0; v < max + step - 1e-9; v += step) out.push(+v.toFixed(6));
+    if (out[out.length - 1] < max) out.push(+(out[out.length - 1] + step).toFixed(6));
+    return out;
+  }
+
+  function bar(x, y, w, h, cls, tipText) {
+    // Rounded data-end (top), square at the baseline; transparent hit target spans the full column height.
+    const r = Math.min(4, w / 2, h);
+    const d = h <= 0 ? "" : `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
+    return `<g class="col" data-tip="${esc(tipText)}"><rect class="hit" x="${x - 1}" y="${M.t}" width="${w + 2}" height="${H - M.t - M.b}"></rect>${d ? `<path class="bar ${cls}" d="${d}"></path>` : ""}</g>`;
+  }
+
+  function histogram(dist, line, lab) {
+    // Trim to the 0.5–99.5 percentile so one freak sim doesn't squash the chart.
+    const tot = dist.c.reduce((a, b) => a + b, 0);
+    let acc = 0, lo = dist.v[0], hi = dist.v[dist.v.length - 1];
+    for (let i = 0; i < dist.v.length; i++) { acc += dist.c[i]; if (acc / tot >= 0.005) { lo = dist.v[i]; break; } }
+    acc = 0;
+    for (let i = dist.v.length - 1; i >= 0; i--) { acc += dist.c[i]; if (acc / tot >= 0.005) { hi = dist.v[i]; break; } }
+    // Bin wide ranges (yards) so bars stay readable.
+    const span = hi - lo + 1, bw = span > 60 ? Math.ceil(span / 40) : 1;
+    const bins = new Map();
+    dist.v.forEach((v, i) => {
+      const vv = Math.min(Math.max(v, lo), hi);
+      const b = lo + Math.floor((vv - lo) / bw) * bw;
+      bins.set(b, (bins.get(b) || 0) + dist.c[i]);
+    });
+    const keys = []; for (let b = lo; b <= hi; b += bw) keys.push(b);
+    const maxP = Math.max(...keys.map((b) => (bins.get(b) || 0) / tot));
+    const iw = W - M.l - M.r, ih = H - M.t - M.b;
+    const step = iw / keys.length, gap = Math.min(2, step * 0.2), w = Math.max(step - gap, 1);
+    const yT = niceTicks(maxP * 100);
+    const yMax = yT[yT.length - 1] / 100 || maxP;
+    const y = (p) => M.t + ih - (p / yMax) * ih;
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Histogram of simulated ${esc(lab)}">`;
+    yT.forEach((t) => { s += `<line class="grid" x1="${M.l}" x2="${W - M.r}" y1="${y(t / 100)}" y2="${y(t / 100)}"/><text x="${M.l - 6}" y="${y(t / 100) + 4}" text-anchor="end">${t}%</text>`; });
+    keys.forEach((b, i) => {
+      const p = (bins.get(b) || 0) / tot;
+      const x = M.l + i * step + gap / 2;
+      const top = b + bw - 1;
+      const over = b > line;
+      const rangeLab = bw === 1 ? `${b}` : `${b}–${top}`;
+      s += bar(x, y(p), w, M.t + ih - y(p), over ? "over" : "under", `${rangeLab} ${lab.toLowerCase()}: ${(100 * p).toFixed(1)}% of sims (${over ? "over" : "at/under"} ${fmtN(line)})`);
+    });
+    s += `<line class="base" x1="${M.l}" x2="${W - M.r}" y1="${M.t + ih}" y2="${M.t + ih}"/>`;
+    const xTicks = Math.min(keys.length, W < 500 ? 5 : 8), every = Math.ceil(keys.length / xTicks);
+    keys.forEach((b, i) => { if (i % every === 0) s += `<text x="${M.l + i * step + step / 2}" y="${H - 8}" text-anchor="middle">${b}</text>`; });
+    if (!isNaN(line) && line >= lo - bw && line <= hi + bw) {
+      const lx = M.l + ((line + 0.5 - lo) / bw) * step;
+      const anchor = lx > W - 90 ? "end" : "start";
+      s += `<line class="line" x1="${lx}" x2="${lx}" y1="${M.t - 8}" y2="${M.t + ih}"/><text class="line-label" x="${lx + (anchor === "start" ? 4 : -4)}" y="${M.t - 12}" text-anchor="${anchor}">line ${fmtN(line)}</text>`;
+    }
+    return s + "</svg>";
+  }
+
+  function gameBars(games, k, line) {
+    const vals = games.map((g) => g.s[k]);
+    const vMax = Math.max(...vals, isNaN(line) ? 0 : line, 1);
+    const vMin = Math.min(0, ...vals);
+    const iw = W - M.l - M.r, ih = H - M.t - M.b;
+    const yT = niceTicks(vMax);
+    const top = yT[yT.length - 1];
+    const y = (v) => M.t + ih - ((v - vMin) / (top - vMin)) * ih;
+    const step = iw / games.length, gap = Math.min(2, step * 0.2), w = Math.max(step - gap, 1);
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(k)} by game this season">`;
+    yT.forEach((t) => { s += `<line class="grid" x1="${M.l}" x2="${W - M.r}" y1="${y(t)}" y2="${y(t)}"/><text x="${M.l - 6}" y="${y(t) + 4}" text-anchor="end">${t}</text>`; });
+    games.forEach((g, i) => {
+      const v = g.s[k], x = M.l + i * step + gap / 2;
+      const y0 = y(Math.max(v, 0)), h = Math.abs(y(0) - y(v));
+      s += bar(x, y0, w, h, v > line ? "over" : "under", `${dshort(g.d)} ${g.home ? "vs" : "@"} ${g.opp} (${g.res || "–"}): ${fmtN(v)}`);
+    });
+    s += `<line class="base" x1="${M.l}" x2="${W - M.r}" y1="${y(0)}" y2="${y(0)}"/>`;
+    const every = Math.ceil(games.length / (W < 500 ? 4 : 6));
+    games.forEach((g, i) => { if (i % every === 0 || i === games.length - 1) s += `<text x="${M.l + i * step + step / 2}" y="${H - 8}" text-anchor="middle">${dshort(g.d)}</text>`; });
+    if (!isNaN(line)) {
+      s += `<line class="line" x1="${M.l}" x2="${W - M.r}" y1="${y(line)}" y2="${y(line)}"/><text class="line-label" x="${M.l + 4}" y="${M.t - 12}">dashed = line ${fmtN(line)}</text>`;
+    }
+    return s + "</svg>";
+  }
+
+  let rz;
+  addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (!drawer.hidden && state.player) drawStat(); }, 150); });
+
+  // ---------------------------------------------------------------- tooltips
+  const tip = $("#tip");
+  function bindTips() {
+    $$(".plot .col").forEach((g) => {
+      g.addEventListener("mousemove", (e) => {
+        tip.textContent = g.dataset.tip; tip.hidden = false;
+        const r = tip.getBoundingClientRect();
+        let x = e.clientX + 12, yy = e.clientY - r.height - 10;
+        if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 12;
+        if (yy < 8) yy = e.clientY + 14;
+        tip.style.left = `${x}px`; tip.style.top = `${yy}px`;
+        $$(".bar", g).forEach((b) => b.classList.add("hl"));
+      });
+      g.addEventListener("mouseleave", () => { tip.hidden = true; $$(".bar", g).forEach((b) => b.classList.remove("hl")); });
+      g.addEventListener("touchstart", (e) => {
+        const t = e.touches[0]; tip.textContent = g.dataset.tip; tip.hidden = false;
+        tip.style.left = `${Math.min(t.clientX, innerWidth - 220)}px`; tip.style.top = `${t.clientY - 44}px`;
+      }, { passive: true });
+    });
+  }
+})();
