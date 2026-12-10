@@ -60,6 +60,44 @@ class ParlayTests(unittest.TestCase):
             names = {l["player"] for l in p["legs"]}
             self.assertFalse(names & {"bad", "flag"})
 
+    def _rows(self):
+        return [row(f"p{i}", p=a + 0.08 + 0.01 * (i % 3), p_stat=0.95, bid=a - 0.02, ask=a)
+                for i, a in enumerate([0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.42, 0.52, 0.62])]
+
+    def test_locked_leg_always_included(self):
+        rows = self._rows()
+        lid = picks.leg_id(rows[8])
+        for p in picks.build_parlays(rows, 2.7, max_legs=4, locked=[lid]):
+            self.assertIn(lid, [l["id"] for l in p["legs"]])
+            self.assertLessEqual(abs(p["payout"] / 2.7 - 1), 0.05 + 1e-9)
+
+    def test_excluded_started_and_min_win(self):
+        rows = self._rows()
+        rows[0]["start_time"] = "2000-01-01T00:00:00+00:00"   # already started
+        ex = picks.leg_id(rows[1])
+        ps = picks.build_parlays(rows, 2.7, max_legs=4, excluded=[ex], min_leg_win=0.55)
+        self.assertTrue(ps)
+        for p in ps:
+            ids = [l["id"] for l in p["legs"]]
+            self.assertNotIn(picks.leg_id(rows[0]), ids)
+            self.assertNotIn(ex, ids)
+            self.assertTrue(all(l["p_adj"] >= 0.55 for l in p["legs"]))
+
+    def test_alternatives_are_distinct(self):
+        ps = picks.build_parlays(self._rows(), 2.7, max_legs=4, k=3)
+        for i in range(len(ps)):
+            for j in range(i):
+                a = {l["id"] for l in ps[i]["legs"]}
+                b = {l["id"] for l in ps[j]["legs"]}
+                self.assertLessEqual(len(a & b), 1)
+
+    def test_date_filter(self):
+        rows = self._rows()
+        for i, r in enumerate(rows):
+            r["date"] = "2026-12-10" if i % 2 else "2026-12-11"
+        for p in picks.build_parlays(rows, 2.7, max_legs=4, dates=["2026-12-10"]):
+            self.assertTrue(all(l["date"] == "2026-12-10" for l in p["legs"]))
+
     def test_impossible_target(self):
         self.assertEqual(picks.build_parlays([row("a"), row("b")], 50.0, max_legs=2), [])
 

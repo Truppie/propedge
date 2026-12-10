@@ -83,19 +83,31 @@
     <h2 class="tab-h">Parlay builder</h2>
     <p class="muted tab-sub">Enter the payout you want. It finds the legs that reach it with the highest win chance
       (one leg per game, so legs don't move together).</p>
-    <form id="pb-form" class="filters pb-form">
-      <label class="fld">Payout <input id="pb-target" type="text" value="2.7x" inputmode="decimal" aria-describedby="pb-hint"></label>
-      <label class="fld">Max legs <select id="pb-legs"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
-      <div class="seg" role="group" aria-label="League" id="pb-league">
-        <button type="button" data-v="all" class="on">All</button>
-        <button type="button" data-v="nba">NBA</button>
-        <button type="button" data-v="nfl">NFL</button>
-        <button type="button" data-v="nhl">NHL</button>
+    <form id="pb-form" class="pb-form">
+      <div class="filters">
+        <label class="fld">Payout <input id="pb-target" type="text" value="2.7x" inputmode="decimal" aria-describedby="pb-hint"></label>
+        <label class="fld">Legs <select id="pb-min" aria-label="Minimum legs"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+          to <select id="pb-legs" aria-label="Maximum legs"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
+        <div class="seg" role="group" aria-label="League" id="pb-league">
+          <button type="button" data-v="all" class="on">All</button>
+          <button type="button" data-v="nba">NBA</button>
+          <button type="button" data-v="nfl">NFL</button>
+          <button type="button" data-v="nhl">NHL</button>
+        </div>
+        <label class="fld">Venue <select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
       </div>
-      <label class="fld">Venue <select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
-      <button type="submit" class="btn primary">Build parlay</button>
+      <div class="filters">
+        <label class="fld">Games <select id="pb-when"><option value="all" selected>Any upcoming</option><option value="today">Today only</option><option value="3">Next 3 days</option></select></label>
+        <label class="fld" title="Every leg must have at least this win chance">Each leg ≥ <select id="pb-minwin">
+          <option value="0" selected>any</option><option value="0.55">55%</option><option value="0.6">60%</option><option value="0.65">65%</option>
+          <option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option></select> to win</label>
+        <label class="fld">Within <select id="pb-tol"><option value="0.02">±2%</option><option value="0.03" selected>±3%</option><option value="0.05">±5%</option><option value="0.1">±10%</option></select> of the payout</label>
+        <label class="fld">Stake $<input id="pb-stake" type="number" value="10" min="1" step="1"></label>
+        <button type="submit" class="btn primary">Build parlay</button>
+      </div>
     </form>
-    <p id="pb-hint" class="muted small">Accepts 2.7, 2.7x or American odds like +170.</p>
+    <p id="pb-hint" class="muted small">Payout accepts 2.7, 2.7x or American odds like +170. In the results, 📌 locks a leg in and ✕ swaps it out; the parlay rebuilds around your choice.</p>
+    <div id="pb-locks" class="locks" hidden></div>
     <div id="pb-out"></div>
     <p class="muted small">Payout assumes the parlay costs the product of the leg prices (fees included) and that legs
       from different games are independent. Kalshi combo quotes can differ from that, so compare before buying.

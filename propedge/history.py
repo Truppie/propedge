@@ -23,6 +23,7 @@ from . import stats
 PARLAY_TARGETS = [2.0, 2.7, 4.0, 6.0]   # logged once per day each, using the builder's defaults
 PARLAY_MAX_LEGS = 4
 PARLAY_VENUES = ["kalshi"]
+PARLAY_TOL = 0.03                       # the builder's default "within ±3%"
 STAKE = 10.0                            # $ per pick / parlay in the P&L figures
 
 
@@ -86,7 +87,7 @@ def log_new(h: dict, money_makers: list[dict], rows: list[dict], now: datetime |
     for t in PARLAY_TARGETS:
         if (day, t) in have:
             continue
-        ps = build_parlays(rows, t, max_legs=PARLAY_MAX_LEGS, venues=PARLAY_VENUES, k=1)
+        ps = build_parlays(rows, t, max_legs=PARLAY_MAX_LEGS, venues=PARLAY_VENUES, tol=PARLAY_TOL, k=1)
         if not ps:
             continue
         p = ps[0]

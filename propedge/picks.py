@@ -24,6 +24,7 @@ The site's JavaScript (site/app.js) mirrors this file; keep them in step.
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 
 
 def side_prob(r: dict, key: str = "p_over") -> float | None:
@@ -140,13 +141,44 @@ PARLAY_RULES = {
 }
 
 
-def parlay_candidates(rows: list[dict], leagues=None, venues=None, rules: dict = PARLAY_RULES) -> list[dict]:
+def leg_id(r: dict) -> str:
+    """Stable id for a market side (used to lock / exclude legs)."""
+    return "|".join(str(r.get(k)) for k in ("league", "player_id", "stat", "line", "side", "venue"))
+
+
+def _started(r: dict, now: datetime) -> bool:
+    st = r.get("start_time")
+    if not st:
+        return False
+    try:
+        return datetime.fromisoformat(st) <= now
+    except ValueError:
+        return False
+
+
+def _cand(r: dict) -> dict:
+    p = adj_prob(r)
+    return {**r, "id": leg_id(r), "p_side": side_prob(r), "p_adj": p,
+            "w": -math.log(r["cost"]), "e": math.log(p / r["cost"]),
+            "g": r.get("game_key") or f"{r['league']}|{r.get('date')}|{r.get('game')}",
+            "pl": f"{r['league']}|{r.get('player_id')}"}
+
+
+def parlay_candidates(rows: list[dict], leagues=None, venues=None, rules: dict = PARLAY_RULES,
+                      min_leg_win: float = 0.0, dates=None, now: datetime | None = None,
+                      excluded=()) -> list[dict]:
+    """Legs that may go in a parlay: un-flagged, liquid, +EV on the market-anchored win chance,
+    game not started, and inside the user's filters."""
+    now = now or datetime.now(timezone.utc)
+    excluded = set(excluded)
     out = []
     lo, hi = rules["cost_range"]
     for r in rows:
         if leagues and r["league"] not in leagues:
             continue
         if venues and r["venue"] not in venues:
+            continue
+        if dates and r.get("date") not in dates:
             continue
         if r.get("flags") or r.get("yes_bid") is None or r.get("yes_ask") is None:
             continue
@@ -156,50 +188,70 @@ def parlay_candidates(rows: list[dict], leagues=None, venues=None, rules: dict =
             continue
         if side_prob(r) is None or disagreement(r) > MAX_DISAGREE:
             continue
-        if conservative_edge(r) <= rules["min_cons_edge"]:
+        if conservative_edge(r) <= rules["min_cons_edge"] or adj_prob(r) < min_leg_win:
             continue
-        p = adj_prob(r)
-        out.append({**r, "p_side": side_prob(r), "p_adj": p, "w": -math.log(r["cost"]), "e": math.log(p / r["cost"])})
+        if _started(r, now) or leg_id(r) in excluded:
+            continue
+        out.append(_cand(r))
     return out
 
 
 def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: int = 2, tol: float = 0.05,
-                  leagues=None, venues=None, k: int = 3, beam: int = 3000) -> list[dict]:
-    """Parlays whose payout is within ±tol of `target`, ranked by model hit probability.
+                  leagues=None, venues=None, k: int = 3, beam: int = 3000, min_leg_win: float = 0.0,
+                  dates=None, now: datetime | None = None, locked=(), excluded=(), max_shared: int = 1) -> list[dict]:
+    """Parlays whose payout is within ±tol of `target`, ranked by win chance at that payout.
 
-    Beam search over legs (one per game, one per player). Returns up to k distinct parlays
-    (no two share more than half their legs).
+    Beam search over legs (one per game, one per player). `locked` leg ids are always included;
+    `excluded` ids never are. Returns up to k parlays; alternatives share at most `max_shared`
+    legs with each better option (locked legs don't count), so they're real alternatives.
     """
     if target <= 1:
         return []
-    cands = parlay_candidates(rows, leagues, venues)
+    now = now or datetime.now(timezone.utc)
+    cands = parlay_candidates(rows, leagues, venues, min_leg_win=min_leg_win, dates=dates, now=now,
+                              excluded=excluded)
     # Best leg per (player, stat, side) only, so the search isn't flooded with ladder rungs.
     best = {}
     for c in cands:
         key = (c["league"], c.get("player_id"), c["stat"], c["side"])
         if key not in best or c["e"] > best[key]["e"]:
             best[key] = c
-    cands = sorted(best.values(), key=lambda c: c["e"], reverse=True)[:400]
+    locked = list(dict.fromkeys(locked))
+    lock_legs = []
+    by_id = {leg_id(r): r for r in rows}
+    for lid in locked:
+        r = by_id.get(lid)
+        if r is None or side_mid(r) is None or _started(r, now):
+            continue  # gone from the board (or started): drop the lock
+        lock_legs.append(_cand(r))
+    lock_ids = {l["id"] for l in lock_legs}
+    lock_g = {l["g"] for l in lock_legs}
+    lock_p = {l["pl"] for l in lock_legs}
+    cands = [c for c in sorted(best.values(), key=lambda c: c["e"], reverse=True)
+             if c["id"] not in lock_ids and c["g"] not in lock_g and c["pl"] not in lock_p][:400]
+
     lt = math.log(target)
     lo, hi = math.log(target * (1 - tol)), math.log(target * (1 + tol))
+    base_e = sum(l["e"] for l in lock_legs)
+    base_w = sum(l["w"] for l in lock_legs)
+    if base_w > hi or len(lock_legs) > max_legs:
+        return []
 
     # state: (sum_e, sum_w, idx_tuple, games, players)
-    states = [(0.0, 0.0, (), frozenset(), frozenset())]
+    states = [(base_e, base_w, (), frozenset(lock_g), frozenset(lock_p))]
     finals = []
-    for depth in range(1, max_legs + 1):
+    if len(lock_legs) >= min_legs and lo <= base_w <= hi:
+        finals.append(states[0])
+    for depth in range(len(lock_legs) + 1, max_legs + 1):
         nxt = []
         for se, sw, idx, gs, ps in states:
             start = idx[-1] + 1 if idx else 0
             for j in range(start, len(cands)):
                 c = cands[j]
                 w = sw + c["w"]
-                if w > hi:
+                if w > hi or c["g"] in gs or c["pl"] in ps:
                     continue
-                g = c.get("game_key") or (c["league"], c.get("date"), c.get("game"))
-                pl = (c["league"], c.get("player_id"))
-                if g in gs or pl in ps:
-                    continue
-                st = (se + c["e"], w, idx + (j,), gs | {g}, ps | {pl})
+                st = (se + c["e"], w, idx + (j,), gs | {c["g"]}, ps | {c["pl"]})
                 nxt.append(st)
                 if depth >= min_legs and lo <= w <= hi:
                     finals.append(st)
@@ -212,14 +264,15 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
     finals.sort(key=lambda s: s[0], reverse=True)
     picked = []
     for se, sw, idx, _, _ in finals:
-        if any(len(set(idx) & set(p)) * 2 > len(idx) for p in (q["_idx"] for q in picked)):
+        if any(len(set(idx) & set(q["_idx"])) > max_shared for q in picked):
             continue
-        legs = [cands[j] for j in idx]
+        legs = lock_legs + [cands[j] for j in idx]
         payout = math.exp(sw)
         p_hit = math.prod(l["p_adj"] for l in legs)
         picked.append({
             "_idx": idx, "legs": legs, "payout": payout, "p_hit": p_hit,
             "implied": 1 / payout, "ev": p_hit * payout - 1,
+            "kelly": max(0.0, (p_hit * payout - 1) / (payout - 1)),
         })
         if len(picked) >= k:
             break

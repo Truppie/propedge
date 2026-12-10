@@ -149,6 +149,7 @@ same list on its **MONEY MAKERS** tab. A pick must pass every check:
 ```bash
 python -m propedge parlay --target 2.7               # ~2.7x, up to 4 legs, both venues
 python -m propedge parlay --target 4 -v kalshi --max-legs 5
+python -m propedge parlay --target 3 --min-leg-win 0.75 --dates 2026-12-13   # safer legs, one slate
 ```
 
 At a fixed payout, the most likely parlay is the one with the most combined edge, so the builder
@@ -159,7 +160,26 @@ the target. Legs follow these rules:
 * no flagged rows;
 * +EV on the market-anchored win chance.
 
-It shows the best 3 options. The site's **Parlay builder** tab runs the same search in the browser and also takes American odds (`+170`).
+It skips legs whose games have already started and shows the best 3 options. Each alternative shares
+at most one leg with a better option, so the three are real alternatives.
+
+The site's **Parlay builder** tab runs the same search in your browser. Inputs:
+
+* **Payout:** `2.7`, `2.7x` or American odds like `+170`.
+* **Legs:** minimum and maximum number of legs.
+* **League and venue.**
+* **Games window:** today, the next 3 days, or all.
+* **Minimum win chance per leg:** for safer parlays.
+* **Accuracy:** how close to the payout it must land (±2–10%).
+* **Stake:** shows your return and a quarter-Kelly suggested stake.
+
+Each leg shows the simulation, stat model, market and last-10 numbers behind it:
+
+* 📌 locks a leg into every parlay.
+* ✕ swaps a leg out.
+
+The parlays rebuild around your choices. **Copy legs** puts the parlay on your clipboard for
+entering it on the venue.
 
 Payout assumes the parlay costs the product of the leg prices. Kalshi combo quotes can differ.
 Polymarket has no parlay product, so there you'd buy legs separately.

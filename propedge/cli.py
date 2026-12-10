@@ -441,14 +441,16 @@ def cmd_parlay(a) -> int:
     leagues = None if a.league == "all" else [a.league]
     venues = None if a.venue == "all" else [a.venue]
     ps = build_parlays(rows, a.target, max_legs=a.max_legs, min_legs=a.min_legs, tol=a.tol,
-                       leagues=leagues, venues=venues, k=a.options)
+                       leagues=leagues, venues=venues, k=a.options, min_leg_win=a.min_leg_win,
+                       dates=a.dates.split(",") if a.dates else None)
     print(f"\nParlays paying ~{a.target:g}x (±{100 * a.tol:.0f}%), ranked by how likely the model thinks they are\n")
     if not ps:
         print("  No combination of qualifying legs reaches that payout. Try another target, more legs, or 'all' venues.")
         return 0
     for i, p in enumerate(ps, 1):
-        print(f"  Option {i}: pays {p['payout']:.2f}x · win chance {100 * p['p_hit']:.1f}%"
-              f" (market implies {100 * p['implied']:.1f}%) · EV {100 * p['ev']:+.1f}% per $1")
+        print(f"  Option {i}: {len(p['legs'])} legs, pays {p['payout']:.2f}x · win chance {100 * p['p_hit']:.1f}%"
+              f" (market implies {100 * p['implied']:.1f}%) · EV {100 * p['ev']:+.1f}% per $1"
+              f" · ¼ Kelly {100 * p['kelly'] / 4:.1f}% of bankroll")
         for r in p["legs"]:
             print(f"     • {_leg_line(r)}")
         print()
@@ -629,6 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-legs", type=int, default=2)
     p.add_argument("--tol", type=float, default=0.05, help="allowed payout miss, fraction (default 0.05)")
     p.add_argument("--options", type=int, default=3, help="how many alternative parlays to show")
+    p.add_argument("--min-leg-win", type=float, default=0.0, help="each leg's win chance at least this, e.g. 0.65")
+    p.add_argument("--dates", help="only games on these dates, comma-separated YYYY-MM-DD")
     p.add_argument("--sims", type=int, default=10000)
     p.add_argument("--workers", type=int, default=8)
     model_args(p)
