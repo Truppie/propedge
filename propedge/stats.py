@@ -289,3 +289,43 @@ def game_log(player_id: str, league: str, season: int | None = None,
                 )
     return sorted(games.values(), key=lambda x: x.date)
 
+
+
+def current_season(player_id: str, league: str, ttl: float = 3 * 3600) -> int | None:
+    """ESPN's current season number for this player's league (from the game log's season filter)."""
+    sport, lg = LEAGUES[league]
+    data = get_json(GAMELOG_URL.format(sport=sport, league=lg, pid=player_id), None, ttl=ttl)
+    for f in data.get("filters", []):
+        if f.get("name") == "season":
+            try:
+                return int(f.get("value"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+MIN_CURRENT = 10   # below this many games this season, borrow the end of last season
+
+
+def game_log_with_fallback(player_id: str, league: str, include_postseason: bool = False,
+                           min_games: int = MIN_CURRENT) -> list[Game]:
+    """This season's games; early in a season, preceded by the last games of the previous season.
+
+    Borrowed games are marked season_type="prev". They sit at the old end of the log, so recency
+    weighting fades them out as this season's games arrive.
+    """
+    games = game_log(player_id, league, include_postseason=include_postseason)
+    if len(games) >= min_games:
+        return games
+    season = current_season(player_id, league)
+    if not season:
+        return games
+    try:
+        prev = game_log(player_id, league, season=season - 1, include_postseason=False, ttl=7 * 86400)
+    except RuntimeError:
+        return games
+    need = max(min_games + 5 - len(games), 0)
+    borrowed = prev[-need:] if need else []
+    for g in borrowed:
+        g.season_type = "prev"
+    return borrowed + games

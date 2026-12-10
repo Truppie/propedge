@@ -332,6 +332,46 @@ Fees are included in `cost`:
 * **Kalshi:** `0.07·p·(1−p)` per contract.
 * **Polymarket:** each market's published `feeSchedule` (sports is currently `0.05·p·(1−p)`, taker only). Override it with `--poly-fee`.
 
+## Model features and how each was tested
+
+Each feature was tested on this season's games before it went live, using only information
+available before each game. Lower Brier scores are better.
+
+| Feature | Status | Evidence |
+|---|---|---|
+| **Market log and model check** | On | Every market's last pre-game price and result is logged. The **Model check** tab scores the model against the closing market. The weight given to the model vs. the market (`TRUST`, default 0.5) is re-fitted from these results once 1,000 markets are graded. |
+| **Price movement** | On | A **Move** column shows the 6-hour change. Rows get a `moved` flag when the price moves 8¢+ against the model's side. |
+| **Last season early on** | On | With fewer than 10 games this season, the end of last season is added. Games 3–9: Brier 0.248 → **0.238**. |
+| **Rest (back-to-backs, short weeks)** | NBA and NHL on, NFL off | NBA 0.2299 → 0.2297 and NHL 0.2238 → 0.2236 on games with unusual rest. NFL got worse (0.2262 → 0.2282). |
+| **Opponent defense by position** | Off | Made predictions worse in every league (NBA 0.2293 → 0.2301, NHL 0.2287 → 0.2294). The betting line already captures most of it. Re-test with `python -m propedge adjust-check -l nba`. |
+| **Injuries** | On (NBA, NFL, NHL) | ESPN injury report. Out, Doubtful and IR players are flagged `out`; Questionable players are flagged `inj?`. Both are kept out of MONEY MAKERS and parlays. |
+| **Teammate out** | NBA and NFL on | Past games without the injured teammate count double. On games where a key teammate sat: NFL 0.2149 → **0.2123**, NBA 0.2268 → 0.2267. Heavier weights (×3, ×5) were worse. |
+| **Same-game parlays** | Opt-in checkbox | Players in one game share simulated game flow, and a QB shares a passing-game factor with his receivers. This is tuned to the measured +0.20 correlation between QB and WR yards. Teammates' NBA points correlate −0.03 in the data, so they get no extra link. Win chance uses each pair's correlation, and payout is estimated as a correlation-priced combo. |
+| **Weather (NFL, college)** | On, assumed effects | Open-Meteo forecast at outdoor stadiums. Wind above 10 mph, rain/snow and cold reduce passing and kicking, and shift volume to the run. These effects are assumptions (no free history of game weather), so watch the Model check. |
+| **Alerts** | Off until set up | See below. |
+| **Live prices** | Polymarket only | The site re-prices Polymarket rows in your browser on load and every 2 minutes. Kalshi's API doesn't allow browser requests, so Kalshi rows show prices from the last update. |
+
+### Alerts for new MONEY MAKERS
+
+In the repo, go to **Settings → Secrets and variables → Actions → New repository secret**, then add either or both:
+
+* `NTFY_TOPIC`: any hard-to-guess name, like `propedge-7f3k2q`. Install the free **ntfy** app (ntfy.sh)
+  and subscribe to the same topic. A notification arrives whenever a new MONEY MAKER appears, and tapping
+  it opens the tab.
+* `DISCORD_WEBHOOK_URL`: in a Discord channel, go to **Edit channel → Integrations → Webhooks → New webhook →
+  Copy URL**.
+
+### State between runs
+
+The `history` branch holds three files:
+
+* `history.json`: picks and the results archive.
+* `markets.json.gz`: open markets with price snapshots.
+* `market_log.csv.gz`: graded markets, kept 60 days.
+
+Each run replaces the branch with a single fresh commit, so it never grows. Deleting the branch resets
+everything. Locally, the same files live in `.state/`.
+
 ## Read this before trading
 
 * **The model only sees box scores.** It knows nothing about injuries, who is starting, minutes

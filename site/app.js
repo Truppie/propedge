@@ -15,6 +15,8 @@
 
   // ---------------------------------------------------------------- formatting
   const fmtN = (x) => (x == null ? "–" : Math.abs(x - Math.round(x)) < 1e-9 ? String(Math.round(x)) : x.toFixed(1));
+  const moveTxt = (m) => (m == null || Math.abs(m) < 0.005 ? '<span class="muted">–</span>'
+    : `<span class="${m > 0 ? "up" : "down"}">${m > 0 ? "▲" : "▼"}${Math.round(Math.abs(m) * 100)}¢</span>`);
   const pct = (x) => (x == null ? "–" : `${Math.round(100 * x)}%`);
   const cents = (x) => (x == null ? "–" : `${Math.round(100 * x)}¢`);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -45,11 +47,12 @@
     .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then((d) => {
       state.rows = d.rows; state.meta = d.meta;
+      if (typeof d.meta.trust === "number") TRUST = d.meta.trust;
       $("#updated").textContent = `Updated ${ago(d.meta.generated_at)} · ${d.meta.markets.toLocaleString()} markets`;
       $("#updated").title = new Date(d.meta.generated_at).toLocaleString();
-      fillSelects(); render(); renderMM();
+      fillSelects(); render(); renderMM(); startLive();
       const h = location.hash.slice(1);
-      if (["mm", "parlay", "picks", "parlays"].includes(h)) showTab(h); else readHash();
+      if (["mm", "parlay", "picks", "parlays", "check"].includes(h)) showTab(h); else readHash();
     })
     .catch((e) => {
       $("#updated").textContent = "No data yet";
@@ -125,7 +128,8 @@
         <td class="pl"><b>${esc(r.player)}</b><span>${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(r.team && r.opp ? `${r.team} vs ${r.opp}` : r.game)}</span></td>
         <td class="mk"><b>${esc(label(r.league, r.stat))}</b><span>over ${fmtN(r.line)}</span></td>
         <td>${r.venue === "kalshi" ? "Kalshi" : "Polymarket"}</td>
-        <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td>
+        <td class="num">${r.live ? '<i class="live-dot" title="Live price"></i>' : ""}${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td>
+        <td class="num">${moveTxt(r.move_6h)}</td>
         <td class="num">${pct(r.p_over)}</td>
         <td class="num">${r.proj == null ? "–" : r.proj.toFixed(1)} <span class="muted">/ ${r.avg.toFixed(1)}</span></td>
         <td class="num">${pct(r.hit_l10)}</td>
@@ -194,6 +198,9 @@
         : " · no betting line yet (neutral game context)";
     }
     $("#d-context").textContent = ctx;
+    const notes = row.notes || "";
+    $("#d-notes").hidden = !notes;
+    $("#d-notes").textContent = notes ? `Adjusted for: ${notes}` : "";
 
     const statsAvail = p ? Object.keys(p.labels) : [row.stat];
     const marketStats = new Set(state.rows.filter((r) => r.league === row.league && r.player_id === row.player_id).map((r) => r.stat));
@@ -277,9 +284,9 @@
     const row = state.prow;
     const ms = state.rows.filter((r) => r.league === row.league && r.player_id === row.player_id)
       .sort((a, b) => a.stat.localeCompare(b.stat) || a.line - b.line);
-    $("#d-markets").innerHTML = `<thead><tr><th>Market</th><th>Venue</th><th class="num">Bid/ask</th><th class="num">Model</th><th class="num">Edge</th><th></th></tr></thead><tbody>${
+    $("#d-markets").innerHTML = `<thead><tr><th>Market</th><th>Venue</th><th class="num">Bid/ask</th><th class="num">6h move</th><th class="num">Model</th><th class="num">Edge</th><th></th></tr></thead><tbody>${
       ms.map((r) => `<tr><td>${esc(label(r.league, r.stat))} over ${fmtN(r.line)}</td><td>${r.venue === "kalshi" ? "Kalshi" : "Polymarket"}</td>
-        <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td><td class="num">${pct(r.p_over)}</td>
+        <td class="num">${cents(r.yes_bid)} / ${cents(r.yes_ask)}</td><td class="num">${moveTxt(r.move_6h)}</td><td class="num">${pct(r.p_over)}</td>
         <td class="num ${r.edge > 0 ? "pos" : "neg"}">${r.edge > 0 ? "+" : ""}${(100 * r.edge).toFixed(1)}¢ ${r.side}</td>
         <td><a href="${esc(r.url)}" target="_blank" rel="noopener">open ↗</a></td></tr>`).join("")}</tbody>`;
   }
@@ -380,13 +387,13 @@
   function showTab(t) {
     $$(".tabs button").forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $$(".tabpanel").forEach((p) => (p.hidden = p.id !== `tab-${t}`));
-    if (t === "picks" || t === "parlays") loadHistory();
+    if (t === "picks" || t === "parlays" || t === "check") loadHistory();
     if (!location.hash.startsWith("#p=")) history.replaceState(null, "", t === "all" ? location.pathname : `#${t}`);
   }
   $(".tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) showTab(b.dataset.tab); });
 
   // ---------------------------------------------------------------- picks math (mirrors propedge/picks.py)
-  const TRUST = 0.5, MAX_DISAGREE = 0.15;
+  let TRUST = 0.5; const MAX_DISAGREE = 0.15;   // TRUST comes from the data's fitted value (meta.trust)
   const sideProb = (r, k = "p_over") => (r[k] == null ? null : r.side === "YES" ? r[k] : 1 - r[k]);
   const sideMid = (r) => {
     if (r.yes_bid == null || r.yes_ask == null) return null;
@@ -482,14 +489,34 @@
   }
 
   function buildParlays(target, o) {
+    // Mirrors picks.build_parlays (including same-game pairs); keep them in step.
     const now = Date.now();
+    const pairs = state.meta?.pairs || {};
+    const perGame = o.sameGame ? 2 : 1;
     const locks = [...o.locked.values()].filter((r) => !started(r, now)).map(toCand);
     const lg = new Set(locks.map((l) => l.g)), lp = new Set(locks.map((l) => l.pl)), lid = new Set(locks.map((l) => l.id));
-    const cands = parlayCandidates(o).filter((c) => !lid.has(c.id) && !lg.has(c.g) && !lp.has(c.pl)).slice(0, 400);
+    const cands = parlayCandidates(o).filter((c) => !lid.has(c.id) && (o.sameGame || !lg.has(c.g)) && !lp.has(c.pl)).slice(0, 400);
     const lt = Math.log(target), lo = Math.log(target * (1 - o.tol)), hi = Math.log(target * (1 + o.tol));
     const baseE = locks.reduce((a, l) => a + l.e, 0), baseW = locks.reduce((a, l) => a + l.w, 0);
     if (baseW > hi || locks.length > o.maxLegs) return { parlays: [], cands: cands.length, tooBig: baseW > hi };
-    let states = [{ se: baseE, sw: baseW, idx: [], gs: lg, ps: lp }];
+    const legAt = (i) => (i < 0 ? locks[-i - 1] : cands[i]);
+    const joint = (pa, pb, phi) => Math.min(Math.max(pa * pb + phi * Math.sqrt(Math.max(pa * (1 - pa) * pb * (1 - pb), 0)),
+      Math.max(0, pa + pb - 1) + 1e-6), Math.min(pa, pb));
+    // state.gl: [[game, legIndex], ...] (locked legs use negative indexes)
+    function add(s, j) {
+      const c = cands[j];
+      if (s.ps.has(c.pl)) return null;
+      const here = s.gl.filter(([g]) => g === c.g).map(([, i]) => i);
+      if (here.length >= perGame) return null;
+      const base = { idx: [...s.idx, j], gl: [...s.gl, [c.g, j]], ps: new Set(s.ps).add(c.pl) };
+      if (!here.length) return { ...base, se: s.se + c.e, sw: s.sw + c.w };
+      const a = legAt(here[0]);
+      const phi = pairs[[a.id, c.id].sort().join("~")] || 0;
+      const P = joint(a.p, c.p, phi), Pm = joint(sideMid(a.r), sideMid(c.r), phi);
+      const dw = c.w + Math.log(sideMid(a.r) * sideMid(c.r) / Pm);
+      return { ...base, se: s.se + Math.log(P / a.p) + dw, sw: s.sw + dw };
+    }
+    let states = [{ se: baseE, sw: baseW, idx: [], gl: locks.map((l, i) => [l.g, -i - 1]), ps: lp }];
     const finals = [];
     if (locks.length >= o.minLegs && baseW >= lo && baseW <= hi) finals.push(states[0]);
     const wMin = cands.length ? Math.min(...cands.map((c) => c.w)) : 0, wMax = cands.length ? Math.max(...cands.map((c) => c.w)) : 0;
@@ -500,10 +527,11 @@
       for (const s of states) {
         const start = s.idx.length ? s.idx[s.idx.length - 1] + 1 : 0;
         for (let j = start; j < cands.length; j++) {
-          const c = cands[j], w = s.sw + c.w;
-          if (w > hi || s.gs.has(c.g) || s.ps.has(c.pl)) continue;
-          if (w + need * wMin > hi || w + room * wMax < lo) continue;   // can't land in the window any more
-          const st = { se: s.se + c.e, sw: w, idx: [...s.idx, j], gs: new Set(s.gs).add(c.g), ps: new Set(s.ps).add(c.pl) };
+          if (s.sw + cands[j].w > hi + 0.5) continue;
+          const st = add(s, j);
+          if (!st) continue;
+          const w = st.sw;
+          if (w > hi || w + need * wMin > hi || w + room * wMax < lo) continue;   // can't land in the window any more
           nxt.push(st);
           if (depth >= o.minLegs && w >= lo && w <= hi) finals.push(st);
         }
@@ -517,9 +545,9 @@
     for (const f of finals) {
       if (picked.some((p) => f.idx.filter((j) => p.idx.includes(j)).length > 1)) continue;
       const legs = [...locks, ...f.idx.map((j) => cands[j])];
-      const payout = Math.exp(f.sw), pHit = legs.reduce((a, l) => a * l.p, 1);
+      const payout = Math.exp(f.sw), pHit = Math.exp(f.se - f.sw);
       picked.push({ idx: f.idx, legs, payout, pHit, implied: 1 / payout, ev: pHit * payout - 1,
-        kelly: Math.max(0, (pHit * payout - 1) / (payout - 1)) });
+        kelly: Math.max(0, (pHit * payout - 1) / (payout - 1)), sameGame: new Set(legs.map((l) => l.g)).size < legs.length });
       if (picked.length >= 3) break;
     }
     return { parlays: picked, cands: cands.length };
@@ -531,7 +559,7 @@
     if (minLegs > maxLegs) [minLegs, maxLegs] = [maxLegs, minLegs];
     return { minLegs, maxLegs, tol: +$("#pb-tol").value, minWin: +$("#pb-minwin").value,
       leagues: pbLeague === "all" ? null : [pbLeague], venues: v === "all" ? null : [v],
-      dates: datesFor($("#pb-when").value), locked: pbLocked, excluded: pbExcluded };
+      dates: datesFor($("#pb-when").value), locked: pbLocked, excluded: pbExcluded, sameGame: $("#pb-sgp").checked };
   }
 
   function renderLocks() {
@@ -611,11 +639,13 @@
             <div class="line"><b>${americanX(p.payout)}</b> · $${stake.toFixed(0)} returns <b>$${(stake * p.payout).toFixed(2)}</b></div></div>
         </div>
         ${p.legs.length > 6 ? `<p class="p-warn">Long parlay: each leg's model error multiplies, so treat the win chance as rough.</p>` : ""}
+        ${p.sameGame ? `<p class="p-warn">Same-game legs: the win chance uses how these legs move together in the simulation, and the payout is
+          an estimate of a correlation-aware combo price. Kalshi's actual combo quote may differ; check it before buying.</p>` : ""}
         <ol class="legs">${p.legs.map((l) => { const r = l.r, locked = pbLocked.has(l.id);
           return `<li class="leg ${locked ? "locked" : ""}">
             <div><div class="leg-name"><b>${esc(r.player)}</b> <span class="side">${r.side === "YES" ? "Over" : "Under"} ${fmtN(r.line)}</span> ${esc(label(r.league, r.stat))}</div>
               <div class="leg-meta">${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(matchup(r))} · ${venueName(r.venue)} ${r.side} ${cents(r.cost)}
-                · sim ${pct(sideProb(r))}, stat ${pct(sideProb(r, "p_stat_model"))}, market ${pct(sideMid(r))}, last 10 ${pct(r.side === "YES" ? r.hit_l10 : 1 - r.hit_l10)}</div></div>
+                · sim ${pct(sideProb(r))}, stat ${pct(sideProb(r, "p_stat_model"))}, market ${pct(sideMid(r))}, last 10 ${pct(r.side === "YES" ? r.hit_l10 : 1 - r.hit_l10)}${r.notes ? `<br><span class="leg-note">${esc(r.notes)}</span>` : ""}</div></div>
             <div class="leg-win"><b>${pct(l.p)}</b><span>to win</span></div>
             <div class="leg-acts"><button type="button" class="legbtn ${locked ? "on" : ""}" data-lock="${i}|${esc(l.id)}" title="${locked ? "Unlock" : "Keep this leg"}" aria-label="${locked ? "Unlock" : "Keep"} ${esc(r.player)}">📌</button>
               <button type="button" class="legbtn" data-ex="${i}|${esc(l.id)}" title="Swap this leg out" aria-label="Swap out ${esc(r.player)}">✕</button>
@@ -812,6 +842,35 @@
     return s + "</svg>";
   }
 
+  // ---------------------------------------------------------------- model check tab
+  function renderCheck(c) {
+    const box = $("#mc-body");
+    if (!c || !c.n) {
+      box.innerHTML = `<div class="empty">No graded markets yet. Markets are graded a few hours after their games end, so the first
+        numbers appear after tonight's games. The check gets meaningful after a few thousand markets (about a week).</div>`;
+      return;
+    }
+    const sc = c.scores, names = [["market", "Closing market price"], ["simulation", "Simulation"], ["stat_model", "Stat model"], ["blend_default", "Model pulled halfway to market"]];
+    const best = Math.min(...names.map(([k]) => sc[k].log_loss));
+    const eb = c.edge_bets;
+    box.innerHTML = `<div class="out">
+        ${tile("Graded markets", c.n.toLocaleString(), "with a two-sided closing price")}
+        ${tile("Trust in the model", c.trust.toFixed(2), c.n >= 1000 ? `fitted from the data (best ${c.trust_fitted.toFixed(2)})` : `default until 1,000 markets are graded (best so far ${c.trust_fitted == null ? "–" : c.trust_fitted.toFixed(2)})`)}
+        ${eb ? tile("Betting the 3¢+ edges", `<span class="${eb.roi > 0 ? "pos" : "neg"}">${eb.roi > 0 ? "+" : ""}${(100 * eb.roi).toFixed(1)}%</span>`, `ROI on ${eb.n.toLocaleString()} bets at the closing price · won ${pct(eb.win_rate)}`) : ""}
+      </div>
+      <h3 class="sec-h">Who predicted better? (lower is better)</h3>
+      <div class="table-wrap"><table class="mini"><thead><tr><th>Forecaster</th><th class="num">Brier score</th><th class="num">Log loss</th></tr></thead><tbody>${
+        names.map(([k, n]) => `<tr><td>${sc[k].log_loss === best ? "<b>" + n + "</b>" : n}</td><td class="num">${sc[k].brier.toFixed(4)}</td><td class="num">${sc[k].log_loss.toFixed(4)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="muted small">"Trust" is how far the site's win chances move from the market price toward the model: 0 means copy
+        the market, 1 means use the model as is. It's re-fitted from these results on every update.</p>
+      <h3 class="sec-h">Calibration: when the simulation said X%, how often did the over hit?</h3>
+      <div class="table-wrap"><table class="mini"><thead><tr><th>Simulation said</th><th class="num">Avg simulation</th><th class="num">Avg market</th><th class="num">Actually hit</th><th class="num">Markets</th></tr></thead><tbody>${
+        c.calibration.map(([b, s, m, y, n]) => `<tr><td>${Math.round((b - 0.05) * 100)}–${Math.round((b + 0.05) * 100)}%</td><td class="num">${pct(s)}</td><td class="num">${pct(m)}</td><td class="num">${pct(y)}</td><td class="num">${n.toLocaleString()}</td></tr>`).join("")}</tbody></table></div>
+      <h3 class="sec-h">By league</h3>
+      <div class="table-wrap"><table class="mini"><thead><tr><th>League</th><th class="num">Markets</th><th class="num">Market Brier</th><th class="num">Simulation Brier</th></tr></thead><tbody>${
+        Object.entries(c.by_league).map(([lg, v]) => `<tr><td>${lg.toUpperCase()}</td><td class="num">${v.n.toLocaleString()}</td><td class="num">${v.market.brier.toFixed(4)}</td><td class="num ${v.simulation.brier <= v.market.brier ? "pos" : ""}">${v.simulation.brier.toFixed(4)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
   let historyLoaded = false;
   function loadHistory() {
     renderTracked(state.results);   // show tracked parlays right away; grade once results arrive
@@ -820,9 +879,70 @@
       if (!h) { $("#ph-tiles").innerHTML = `<div class="empty">No history yet. It starts with the next update.</div>`; return; }
       state.results = h.results || {};
       renderHistory(h);
+      renderCheck(h.model_check);
       renderTracked(state.results);
     }).catch(() => { historyLoaded = false; });
   }
+
+  // ---------------------------------------------------------------- live Polymarket prices
+  // Polymarket's API allows browser requests, so its rows can be re-priced live; Kalshi's doesn't,
+  // so Kalshi rows keep the prices from the last site update.
+  let liveBusy = false, liveTimer = null;
+  function repriceRow(r, bid, ask, rate) {
+    r.yes_bid = bid > 0 ? bid : null;
+    r.yes_ask = ask > 0 && ask < 1 ? ask : null;
+    const fee = (c) => rate * c * (1 - c), p = r.p_over, opts = [];
+    if (r.yes_ask != null) opts.push(["YES", r.yes_ask + fee(r.yes_ask), p]);
+    if (r.yes_bid != null) opts.push(["NO", 1 - r.yes_bid + fee(1 - r.yes_bid), 1 - p]);
+    if (!opts.length) { r.edge = -1; return; }
+    const [side, cost, prob] = opts.reduce((a, b) => (b[2] - b[1] > a[2] - a[1] ? b : a));
+    Object.assign(r, { side, cost, edge: prob - cost, kelly: cost < 1 ? Math.max(0, (prob - cost) / (1 - cost)) : 0 });
+    // keep the "news?" flag in step with the new edge
+    const fl = (r.flags || "").split(" ").filter((f) => f && f !== "news?");
+    if (r.edge >= (state.meta?.news_edge ?? 0.15)) fl.push("news?");
+    r.flags = fl.join(" ");
+  }
+  async function refreshLive() {
+    if (liveBusy || document.hidden) return;
+    const byId = new Map();
+    for (const r of state.rows) if (r.venue === "polymarket" && r.market_id) (byId.get(r.market_id) || byId.set(r.market_id, []).get(r.market_id)).push(r);
+    const ids = [...byId.keys()];
+    if (!ids.length) return;
+    liveBusy = true; $("#live-btn").disabled = true; $("#live-status").hidden = false; $("#live-status").textContent = "Refreshing Polymarket prices…";
+    let n = 0;
+    try {
+      for (let i = 0; i < ids.length; i += 50) {
+        const q = ids.slice(i, i + 50).map((id) => `id=${encodeURIComponent(id)}`).join("&");
+        const res = await fetch(`https://gamma-api.polymarket.com/markets?${q}&limit=100`);
+        if (!res.ok) continue;
+        for (const m of await res.json()) {
+          const rows = byId.get(String(m.id)); if (!rows) continue;
+          const rate = m.feesEnabled === false ? 0 : (m.feeSchedule?.rate ?? 0.05);
+          for (const r of rows) {
+            if (m.closed || !m.active) { r.edge = -1; r.flags = ((r.flags || "") + " closed").trim(); continue; }
+            repriceRow(r, +m.bestBid || 0, +m.bestAsk || 0, rate);
+            r.live = true; n++;
+          }
+        }
+      }
+      $("#live-status").textContent = `Polymarket prices live as of ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} (${n.toLocaleString()} markets)`;
+      render();
+      if (!$("#tab-parlay").hidden && pbResults.length) runBuilder();
+    } catch (e) {
+      $("#live-status").textContent = "Couldn't reach Polymarket for live prices";
+    } finally {
+      liveBusy = false; $("#live-btn").disabled = false;
+    }
+  }
+  $("#live-btn").addEventListener("click", refreshLive);
+  function startLive() {
+    if (!state.rows.some((r) => r.venue === "polymarket")) return;
+    $("#live-btn").hidden = false;
+    refreshLive();
+    clearInterval(liveTimer);
+    liveTimer = setInterval(refreshLive, 120000);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshLive(); });
 
   // ---------------------------------------------------------------- tooltips
   const tip = $("#tip");

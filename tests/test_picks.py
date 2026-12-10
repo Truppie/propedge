@@ -104,6 +104,19 @@ class ParlayTests(unittest.TestCase):
         self.assertTrue(ps)
         self.assertEqual(len(ps[0]["legs"]), 12)
 
+    def test_same_game_pair_uses_correlation(self):
+        a = row("qb", p=0.74, p_stat=0.76, bid=0.60, ask=0.62, game="G1")
+        b = row("wr", p=0.74, p_stat=0.76, bid=0.60, ask=0.62, game="G1")
+        target = 1 / (a["cost"] * b["cost"])
+        indep = picks.build_parlays([a, b], target, max_legs=2, tol=0.2, same_game=True, pairs={})
+        key = "~".join(sorted([picks.leg_id(a), picks.leg_id(b)]))
+        corr = picks.build_parlays([a, b], target, max_legs=2, tol=0.2, same_game=True, pairs={key: 0.3})
+        self.assertTrue(indep and corr)
+        self.assertGreater(corr[0]["p_hit"], indep[0]["p_hit"])      # positively linked legs hit together more
+        self.assertLess(corr[0]["payout"], indep[0]["payout"])       # and a correlation-aware combo pays less
+        self.assertTrue(corr[0]["same_game"])
+        self.assertEqual(picks.build_parlays([a, b], target, max_legs=2, tol=0.2), [])  # off by default
+
     def test_impossible_target(self):
         self.assertEqual(picks.build_parlays([row("a"), row("b")], 50.0, max_legs=2), [])
 

@@ -132,15 +132,28 @@ def _mix(rng, cv2: float, n: int) -> np.ndarray:
     return rng.gamma(k, 1.0 / k, n)
 
 
-def _volume(rng, x, w, n, mult) -> np.ndarray:
-    """Gamma-Poisson (negative binomial) draws for a volume stat, mean scaled by mult."""
+def _mix_z(rng, cv2: float, n: int, z=None, rho: float = 0.0) -> np.ndarray:
+    """Mean-1 gamma-like mixing factor driven by a normal (Wilson-Hilferty), so it can be correlated
+    with a shared game-level normal `z` while keeping the same distribution for this player."""
+    if cv2 < 1e-4:
+        return np.ones(n)
+    if z is None:
+        return _mix(rng, cv2, n)
+    k = 1.0 / cv2
+    zz = rho * z + np.sqrt(1 - rho ** 2) * rng.standard_normal(n)
+    return np.maximum(1 - 1 / (9 * k) + zz / (3 * np.sqrt(k)), 0) ** 3
+
+
+def _volume(rng, x, w, n, mult, z=None, rho: float = 0.0) -> np.ndarray:
+    """Gamma-Poisson (negative binomial) draws for a volume stat, mean scaled by mult.
+    With `z`, the over-dispersion is correlated with a shared game factor (same-game parlays)."""
     sw = w.sum()
     mu = (w * x).sum() / sw
     if mu <= 0:
         return np.zeros(n)
     var = (w * (x - mu) ** 2).sum() / sw
     cv2 = max(var - mu, 0.0) / mu ** 2
-    return rng.poisson(mu * mult * _mix(rng, min(cv2, 1.0), n))
+    return rng.poisson(mu * mult * _mix_z(rng, min(cv2, 1.0), n, z, rho))
 
 
 def _bootstrap(rng, x, w, n, jitter, lo, hi) -> np.ndarray:
@@ -176,7 +189,8 @@ def _team_scale(games, w, ctx: Context, league: str) -> tuple[float, float]:
 
 # ----------------------------------------------------------------- leagues
 
-def _sim_nba(rng, games, w, n, s, margin, notes):
+def _sim_nba(rng, games, w, n, s, margin, notes, adj):
+    J = lambda k: adj.get(k, 1.0)  # noqa: E731
     M = _col(games, "min")
     Mh = _bootstrap(rng, M, w, n, jitter=1.5, lo=0, hi=53)
     mu_m = (w * M).sum() / w.sum()
@@ -191,7 +205,7 @@ def _sim_nba(rng, games, w, n, s, margin, notes):
     base = np.abs(np.random.default_rng(7).normal(0, MARGIN_SD["nba"], 20000))  # neutral-line reference
     ref = (np.maximum(1 - 0.012 * np.maximum(base - 12, 0), 0.7).mean() if mu_m >= 28 else
            np.minimum(1 + 0.012 * np.maximum(base - 12, 0), 1.4).mean() if mu_m < 18 else 1.0)
-    Mh = np.clip(Mh * g / ref, 0, 53)
+    Mh = np.clip(Mh * g / ref * J("min"), 0, 53)
 
     cols = {"fg2": _col(games, "fgm") - _col(games, "threes"), "fg3": _col(games, "threes"),
             "ftm": _col(games, "ftm"), "reb": _col(games, "reb"), "ast": _col(games, "ast"),
@@ -207,7 +221,7 @@ def _sim_nba(rng, games, w, n, s, margin, notes):
 
     out = {}
     for k, x in cols.items():
-        rate = _rate_post(rng, x, M, w, n, prior_expo=60.0, scale=s ** NBA_ELASTICITY[k])
+        rate = _rate_post(rng, x, M, w, n, prior_expo=60.0, scale=s ** NBA_ELASTICITY[k] * J(k))
         form = f_pts if k in ("fg2", "fg3", "ftm") else _mix(rng, _excess(x, r_hat[k] * M, w), n)
         out[k] = rng.poisson(rate * Mh * form)
     pts = 2 * out["fg2"] + 3 * out["fg3"] + out["ftm"]
@@ -222,7 +236,14 @@ def _sim_nba(rng, games, w, n, s, margin, notes):
     }
 
 
-def _sim_nfl(rng, games, w, n, s, margin, notes):
+# How strongly a QB's attempts and his receivers' targets share one "passing game" factor.
+# Tuned so simulated QB passing yards vs. WR receiving yards correlate like the data (about +0.20).
+NFL_PASS_RHO = 0.6
+
+
+def _sim_nfl(rng, games, w, n, s, margin, notes, adj, shared=None):
+    zp = (shared or {}).get("z_pass")
+    J = lambda k: adj.get(k, 1.0)  # noqa: E731
     out = {}
     vol = s ** NFL_VOLUME_ELASTICITY
     pass_mult = np.exp(NFL_PASS_PER_PT * margin) / np.exp(0.5 * (NFL_PASS_PER_PT * MARGIN_SD["nfl"]) ** 2)
@@ -238,17 +259,17 @@ def _sim_nfl(rng, games, w, n, s, margin, notes):
     if att.sum() >= 20:
         cmp_ = _col(games, "pass_cmp")
         yds = _col(games, "pass_yds")
-        A = _volume(rng, att, w, n, vol * pass_mult)
+        A = _volume(rng, att, w, n, vol * pass_mult * J("pass_att"), z=zp, rho=NFL_PASS_RHO)
         p_c = _prop_post(rng, cmp_, att, w, n, prior_p=0.65, prior_n=60)
         C = rng.binomial(A, p_c)
         ypc_hat = (w * yds).sum() / max((w * cmp_).sum(), 1)
         cv2 = (w * (yds - ypc_hat * cmp_) ** 2).sum() / max((w * cmp_ * ypc_hat ** 2).sum(), 1e-9)
         cv2 = shrink_cv2(cv2, 5, 0.8, len(games))
-        ypc = ypc_hat * eff * rng.gamma(200, 1 / 200, n)  # small parameter uncertainty
+        ypc = ypc_hat * eff * J("pass_ypc") * rng.gamma(200, 1 / 200, n)  # small parameter uncertainty
         Y = np.where(C > 0, rng.gamma(np.maximum(C, 1) / cv2, ypc * cv2), 0.0)
         ptd, pint = _col(games, "pass_td"), _col(games, "ints")
         td_rate = _rate_post(rng, ptd, att, w, n, prior_rate=_own_rate(ptd, att, 0.045, 100),
-                             prior_expo=120, scale=tdm)
+                             prior_expo=120, scale=tdm * J("pass_td"))
         int_rate = _rate_post(rng, pint, att, w, n, prior_rate=_own_rate(pint, att, 0.025, 100), prior_expo=120)
         out.update(pass_att=A, pass_cmp=C, pass_yds=np.round(Y), pass_td=rng.poisson(td_rate * A),
                    ints=rng.poisson(int_rate * A))
@@ -257,15 +278,15 @@ def _sim_nfl(rng, games, w, n, s, margin, notes):
     ratt = _col(games, "rush_att")
     if ratt.sum() > 0:
         ryds = _col(games, "rush_yds")
-        R = _volume(rng, ratt, w, n, vol * rush_mult)
+        R = _volume(rng, ratt, w, n, vol * rush_mult * J("rush_att"))
         ypc_hat = (w * ryds).sum() / max((w * ratt).sum(), 1)
         var_c = (w * (ryds - ypc_hat * ratt) ** 2).sum() / max((w * ratt).sum(), 1e-9)
         var_c = (var_c * len(games) + 36.0 * 5) / (len(games) + 5)  # ASSUMPTION default sd 6 yds/carry
-        Y = rng.normal(R * ypc_hat * eff, np.sqrt(np.maximum(R, 0) * var_c))
+        Y = rng.normal(R * ypc_hat * eff * J("rush_ypc"), np.sqrt(np.maximum(R, 0) * var_c))
         Y = np.where(R > 0, np.maximum(Y, -10), 0)
         rtd = _col(games, "rush_td")
         td_rate = _rate_post(rng, rtd, ratt, w, n, prior_rate=_own_rate(rtd, ratt, 0.03, 100),
-                             prior_expo=60, scale=tdm)
+                             prior_expo=60, scale=tdm * J("rush_td"))
         out.update(rush_att=R, rush_yds=np.round(Y), rush_td=rng.poisson(td_rate * R))
     else:
         out.update(rush_att=np.zeros(n), rush_yds=np.zeros(n), rush_td=np.zeros(n))
@@ -277,20 +298,20 @@ def _sim_nfl(rng, games, w, n, s, margin, notes):
         if tgt.sum() < rec.sum():
             tgt = np.maximum(tgt, rec)
         ryds = _col(games, "rec_yds")
-        T = _volume(rng, tgt, w, n, vol * pass_mult)
+        T = _volume(rng, tgt, w, n, vol * pass_mult * J("targets"), z=zp, rho=NFL_PASS_RHO)
         p_c = _prop_post(rng, rec, tgt, w, n, prior_p=0.65, prior_n=30)
         C = np.minimum(rng.binomial(T, p_c), 25)
         ypc_hat = (w * ryds).sum() / max((w * rec).sum(), 1)
         cv2 = (w * (ryds - ypc_hat * rec) ** 2).sum() / max((w * rec * ypc_hat ** 2).sum(), 1e-9)
         cv2 = shrink_cv2(cv2, 5, 0.9, len(games))
-        ypc = np.maximum(ypc_hat * eff * rng.gamma(100, 1 / 100, n), 0.5)
+        ypc = np.maximum(ypc_hat * eff * J("rec_ypc") * rng.gamma(100, 1 / 100, n), 0.5)
         k = 1.0 / cv2
         per_catch = rng.gamma(k, 1.0, (n, 25)) * (ypc / k)[:, None]
         mask = np.arange(25)[None, :] < C[:, None]
         per_catch = np.where(mask, per_catch, 0.0)
         ctd = _col(games, "rec_td")
         td_rate = _rate_post(rng, ctd, rec, w, n, prior_rate=_own_rate(ctd, rec, 0.07, 60),
-                             prior_expo=30, scale=tdm)
+                             prior_expo=30, scale=tdm * J("rec_td"))
         out.update(targets=T, rec=C, rec_yds=np.round(per_catch.sum(1)), long_rec=np.round(per_catch.max(1)),
                    rec_td=rng.poisson(td_rate * C))
     else:
@@ -302,32 +323,34 @@ def _sim_nfl(rng, games, w, n, s, margin, notes):
     return out
 
 
-def _sim_nhl(rng, games, w, n, s, so, notes):
+def _sim_nhl(rng, games, w, n, s, so, notes, adj):
+    J = lambda k: adj.get(k, 1.0)  # noqa: E731
     if "saves" in games[-1].stats:  # goalie
         sa = _col(games, "sa")
         sv = _col(games, "saves")
-        SA = _volume(rng, sa, w, n, so ** NHL_SA_ELASTICITY)
+        SA = _volume(rng, sa, w, n, so ** NHL_SA_ELASTICITY * J("sa"))
         p_sv = _prop_post(rng, sv, sa, w, n, prior_p=0.90, prior_n=300)
         S = rng.binomial(SA, p_sv)
         return {"sa": SA, "saves": S, "ga": SA - S}
     toi = _col(games, "toi")
     if toi.sum() <= 0:
         toi = np.full(len(games), 15.0)
-    TOI = _bootstrap(rng, toi, w, n, jitter=1.0, lo=0, hi=40)
+    TOI = np.clip(_bootstrap(rng, toi, w, n, jitter=1.0, lo=0, hi=40) * J("toi"), 0, 40)
     sog, goals, ast = _col(games, "sog"), _col(games, "goals"), _col(games, "ast")
     r_sog = (w * sog).sum() / max((w * toi).sum(), 1e-9)
-    rate_s = _rate_post(rng, sog, toi, w, n, prior_expo=60, scale=s ** NHL_SOG_ELASTICITY)
+    rate_s = _rate_post(rng, sog, toi, w, n, prior_expo=60, scale=s ** NHL_SOG_ELASTICITY * J("sog"))
     SOG = rng.poisson(rate_s * TOI * _mix(rng, _excess(sog, r_sog * toi, w), n))
     p_sh = _prop_post(rng, goals, sog, w, n, prior_p=0.10, prior_n=40)
     G = rng.binomial(SOG, p_sh)
     r_ast = (w * ast).sum() / max((w * toi).sum(), 1e-9)
     # Assists are rare and streaky-looking; lean hard on the season rate (~12 games of ice time).
-    rate_a = _rate_post(rng, ast, toi, w, n, prior_expo=240, scale=s ** NHL_AST_ELASTICITY)
+    rate_a = _rate_post(rng, ast, toi, w, n, prior_expo=240, scale=s ** NHL_AST_ELASTICITY * J("ast"))
     A = rng.poisson(rate_a * TOI)
     return {"toi": TOI, "sog": SOG, "goals": G, "ast": A, "pts": G + A}
 
 
-def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes):
+def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes, adj):
+    J = lambda k: adj.get(k, 1.0)  # noqa: E731
     """College football team props: points, yards, attempts, receptions, TDs, field goals, turnovers."""
     sw = w.sum()
 
@@ -354,7 +377,7 @@ def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes):
     else:
         mean = mu
         sd = float(np.sqrt((ne * var + 4 * CFB_PTS_SD ** 2) / (ne + 4)))
-    out["team_pts"] = np.maximum(np.rint(rng.normal(mean, sd, n)), 0)
+    out["team_pts"] = np.maximum(np.rint(rng.normal(mean * J("team_pts"), sd, n)), 0)
 
     # Yardage and volume: season profile, scaled by the line and shifted by game script.
     for key, mult, floor_sd, lo in (
@@ -365,7 +388,7 @@ def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes):
         mu, var, ne = wstats(_col(games, key))
         mu = (1 - CFB_SHRINK) * mu + CFB_SHRINK * CFB_AVG[key]
         sd = max(float(np.sqrt(var * (1 + 1 / max(ne, 1)))), floor_sd) * CFB_SD_MULT
-        out[key] = np.maximum(np.rint(rng.normal(mu * mult, sd)), lo)
+        out[key] = np.maximum(np.rint(rng.normal(mu * mult * J(key), sd)), lo)
 
     # Scoring counts (each a negative binomial around the scaled season rate), kept consistent:
     # team TDs = rushing TDs + receiving TDs + other (defense / special teams) TDs.
@@ -384,22 +407,44 @@ def _sim_team(rng, games, w, n, s, ctx: Context, margin, notes):
 # ----------------------------------------------------------------- entry point
 
 def simulate(games, league: str, ctx: Context | None = None, n_sims: int = 20000,
-             half_life: float = 10.0, seed: int | None = 12345) -> SimResult | None:
+             half_life: float = 10.0, seed: int | None = 12345, adj: dict | None = None,
+             game_weights=None, shared: dict | None = None) -> SimResult | None:
+    """adj: multipliers on simulation components (rest, matchup, injuries, weather), e.g.
+    {"min": 0.97, "fg2": 1.04} (NBA), {"targets": 1.1, "pass_ypc": 0.95} (NFL), {"toi": 1.02, "sog": 0.96} (NHL),
+    {"team_pass_yds": 0.9} (college teams). Missing keys mean 1."""
     """Simulate the player's next game n_sims times. games are oldest-first."""
     if len(games) < 3:
         return None
     ctx = ctx or Context(has_line=False)
+    adj = adj or {}
     rng = np.random.default_rng(seed)
     w = _w(len(games), half_life)
+    if game_weights is not None:   # e.g. games without an injured teammate count extra
+        w = w * np.asarray(game_weights, dtype=float)
     s, so = _team_scale(games, w, ctx, league)
-    margin = rng.normal(ctx.exp_margin if ctx.has_line else 0.0, MARGIN_SD[league], n_sims)
+    m0 = ctx.exp_margin if ctx.has_line else 0.0
+    if shared is not None and len(shared.get("e", ())) == n_sims:
+        # Same-game simulations: one shared final margin for the game (from this team's side).
+        margin = m0 + MARGIN_SD[league] * shared["sign"] * shared["e"]
+    else:
+        margin = rng.normal(m0, MARGIN_SD[league], n_sims)
     notes = []
     if league == "nba":
-        samples = _sim_nba(rng, games, w, n_sims, s, margin, notes)
+        samples = _sim_nba(rng, games, w, n_sims, s, margin, notes, adj)
     elif league == "nfl" or (league == "cfb" and "team_pts" not in games[-1].stats):
-        samples = _sim_nfl(rng, games, w, n_sims, s, margin, notes)
+        samples = _sim_nfl(rng, games, w, n_sims, s, margin, notes, adj, shared)
     elif league == "cfb":
-        samples = _sim_team(rng, games, w, n_sims, s, ctx, margin, notes)
+        samples = _sim_team(rng, games, w, n_sims, s, ctx, margin, notes, adj)
     else:
-        samples = _sim_nhl(rng, games, w, n_sims, s, so, notes)
+        samples = _sim_nhl(rng, games, w, n_sims, s, so, notes, adj)
     return SimResult(samples=samples, n_sims=n_sims, context=ctx, scale=s, notes=notes)
+
+
+def shared_draws(game_key: str, team: str, home_team: str, n_sims: int) -> dict:
+    """Common random numbers for one game, so every player's simulation of it lines up sim-by-sim:
+    a shared margin normal (with a sign per team) and a per-team passing-game factor."""
+    import zlib
+    g = np.random.default_rng(zlib.crc32(game_key.encode()))
+    e = g.standard_normal(n_sims)
+    t = np.random.default_rng(zlib.crc32((game_key + "|" + team).encode()))
+    return {"e": e, "sign": 1.0 if team == home_team else -1.0, "z_pass": t.standard_normal(n_sims)}

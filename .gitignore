@@ -3,3 +3,4 @@ __pycache__/
 site/data/
 *.zip
 .cache/
+.state/

@@ -107,9 +107,30 @@ def export(a, run_scan) -> int:
         if fn not in fresh:
             os.remove(os.path.join(out, "players", fn))
 
+    # ---- state carried between runs (history.json, market snapshots, graded-market log)
+    from . import history, picks as picks_mod, tracker
+    state = getattr(a, "state", None) or ".state"
+    hist_path = os.path.join(state, "history.json")
+    if not os.path.exists(hist_path) and os.path.exists(os.path.join(out, "history.json")):
+        hist_path = os.path.join(out, "history.json")          # first run after upgrading
+    h = history.load(hist_path)
+    st = tracker.load(state)
+    check = tracker.model_check(st, trust_default=picks_mod.TRUST)
+    picks_mod.TRUST = check["trust"]                            # fitted once there's enough history
+    tracker.update(st, rows)
+    for r in rows:
+        mv_first, mv_6h = tracker.movement(st, r)
+        r["move_first"], r["move_6h"] = mv_first, mv_6h
+        if tracker.moved_against(r, mv_6h):
+            r["flags"] = (r.get("flags", "") + " moved").strip()
+
+    # ---- same-game parlays: how strongly the best legs in each game move together (from shared sims)
+    pairs = same_game_pairs(rows, sims)
+
     keep = ["venue", "league", "date", "game", "player", "player_id", "stat", "line", "yes_bid", "yes_ask",
             "p_over", "p_stat_model", "proj", "team_scale", "hit_l10", "avg", "avg_l5", "games",
-            "side", "cost", "edge", "kelly", "flags", "url", "start_time", "team", "opp", "game_key"]
+            "side", "cost", "edge", "kelly", "flags", "url", "start_time", "team", "opp", "game_key",
+            "move_first", "move_6h", "market_id", "notes"]
     rows = [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in keep} for r in rows]
     for r in rows:
         for k, v in list(r.items()):
@@ -123,22 +144,69 @@ def export(a, run_scan) -> int:
         "news_edge": a.news_edge, "role_threshold": a.role_threshold,
         "markets": len(rows), "players": len(fresh),
         "unmatched": sorted(unmatched)[:200], "labels": labels,
-        "money_makers": mm, "mm_rules": {k: list(v) if isinstance(v, tuple) else v for k, v in MM_RULES.items()},
+        "money_makers": mm, "trust": picks_mod.TRUST, "pairs": pairs, "mm_rules": {k: list(v) if isinstance(v, tuple) else v for k, v in MM_RULES.items()},
     }
     with open(os.path.join(out, "props.json"), "w") as f:
         json.dump({"meta": meta, "rows": rows}, f, separators=(",", ":"))
 
-    # Track record: log new picks/parlays, grade finished games, publish for the site.
-    from . import history
-    hist_in = getattr(a, "history", None) or os.path.join(out, "history.json")
-    h = history.load(hist_in)
-    n_picks = history.log_picks(h, mm)
+    # Track record: log new picks, grade finished games, log every finished market, publish.
+    new_picks = history.log_picks(h, mm)
+    n_picks = len(new_picks)
+    from . import alerts
+    if alerts.send(new_picks, labels):
+        print(f"Sent an alert for {n_picks} new MONEY MAKER(s)")
     n_watch = history.watch_results(h, rows)
     n_graded = history.grade(h)
-    history.save(history.with_summaries(h), os.path.join(out, "history.json"))
+    n_logged = tracker.settle(st, h["results"])
+    h["model_check"] = tracker.model_check(st, trust_default=0.5)
+    published = history.with_summaries(h)
+    history.save(published, os.path.join(out, "history.json"))
+    history.save(published, os.path.join(state, "history.json"))
+    tracker.save(st, state)
     finals = sum(e["status"] == "final" for e in h["results"].values())
     print(f"History: {n_picks} new picks, {n_graded} newly settled, {n_watch} new player-games watched "
           f"({len(h['picks'])} picks, {finals}/{len(h['results'])} player-games with final stats)")
+    print(f"Markets: {len(st['open'])} open, {n_logged} newly graded, {len(st['log'])} in the log; "
+          f"trust {picks_mod.TRUST:.2f} (fitted {h['model_check'].get('trust_fitted')}, n={h['model_check']['n']})")
     print(f"Wrote {len(rows)} markets and {len(fresh)} player files to {out}")
     return 0
 
+
+
+def same_game_pairs(rows: list[dict], sims: dict, per_game: int = 15, min_abs: float = 0.03) -> dict:
+    """{"legA~legB": phi}: correlation between two legs' outcomes in the same game, from the
+    simulation (players in one game share draws). Only for each game's best parlay candidates."""
+    import math as _m
+    from collections import defaultdict
+
+    import numpy as np
+
+    from .picks import leg_id, parlay_candidates
+    by_game = defaultdict(list)
+    for c in parlay_candidates(rows):
+        by_game[c["g"]].append(c)
+    out = {}
+    for legs in by_game.values():
+        best = {}
+        for c in legs:                      # one leg per player (the builder never pairs a player with himself)
+            if c["pl"] not in best or c["e"] > best[c["pl"]]["e"]:
+                best[c["pl"]] = c
+        top = sorted(best.values(), key=lambda c: c["e"], reverse=True)[:per_game]
+        ind = {}
+        for c in top:
+            sr = sims.get(c.get("_sim"))
+            if sr is None or not sr.has(c["stat"]):
+                continue
+            x = sr.samples[c["stat"]] > c["line"]
+            ind[c["id"]] = x if c["side"] == "YES" else ~x
+        ids = sorted(ind)
+        for i, a_id in enumerate(ids):
+            xa = ind[a_id].astype(float)
+            for b_id in ids[i + 1:]:
+                xb = ind[b_id].astype(float)
+                if len(xa) != len(xb) or xa.std() == 0 or xb.std() == 0:
+                    continue
+                phi = float(np.corrcoef(xa, xb)[0, 1])
+                if abs(phi) >= min_abs and not _m.isnan(phi):
+                    out[f"{a_id}~{b_id}"] = round(phi, 3)
+    return out

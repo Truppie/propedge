@@ -16,13 +16,15 @@
     </div>
     <div class="top-right">
       <span id="updated" class="muted">Loading…</span>
+      <span id="live-status" class="muted live-status" hidden></span>
+      <button id="live-btn" class="link-btn" type="button" hidden title="Fetch current Polymarket prices (Kalshi doesn't allow this from a web page)">Refresh live prices</button>
       <button id="about-btn" class="link-btn" type="button">How it works</button>
       <button id="theme-btn" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
     </div>
   </header>
 
   <p class="notice" role="note"><strong>Read before trading:</strong> the model can't see injuries or lineups, so a big edge
-    often means the market knows something (rows flagged <span class="flag">news?</span> or <span class="flag">role±</span>).
+    often means the market knows something (rows flagged <span class="flag">news?</span>, <span class="flag">moved</span>, <span class="flag">out</span> or <span class="flag">role±</span>).
     Prices are as of the update time. Not financial advice.</p>
 
   <nav class="tabs" role="tablist" aria-label="Views">
@@ -31,6 +33,7 @@
     <button type="button" role="tab" data-tab="parlay" aria-selected="false">Parlay builder</button>
     <button type="button" role="tab" data-tab="picks" aria-selected="false">Pick history</button>
     <button type="button" role="tab" data-tab="parlays" aria-selected="false">Parlay history</button>
+    <button type="button" role="tab" data-tab="check" aria-selected="false">Model check</button>
   </nav>
 
   <section id="tab-picks" class="tabpanel" hidden>
@@ -43,6 +46,14 @@
     </figure>
     <h3 class="sec-h">All picks</h3>
     <div class="table-wrap"><table id="ph-table" class="mini"></table></div>
+  </section>
+
+  <section id="tab-check" class="tabpanel" hidden>
+    <h2 class="tab-h">Model check</h2>
+    <p class="muted tab-sub">Every market on the board is saved at its last price before the game and graded afterwards. This
+      compares the model with that closing market price, which is the real test: a model that can't beat the market's
+      own probabilities has no edge, however good its picks look.</p>
+    <div id="mc-body"><div class="empty">Loading…</div></div>
   </section>
 
   <section id="tab-parlays" class="tabpanel" hidden>
@@ -77,7 +88,8 @@
 
   <section id="tab-parlay" class="tabpanel" hidden>
     <h2 class="tab-h">Parlay builder</h2>
-    <p class="muted tab-sub">Pick a payout. It finds the legs most likely to get you there, one leg per game so they don't move together.</p>
+    <p class="muted tab-sub">Pick a payout. It finds the legs most likely to get you there: one leg per game, or up to two with
+      same-game legs on, priced with how they move together.</p>
     <form id="pb-form" class="pb-card" autocomplete="off">
       <div class="pb-main">
         <div class="pb-fields">
@@ -97,6 +109,7 @@
         <label class="f"><span>Games</span><select id="pb-when"><option value="all" selected>Any upcoming</option><option value="today">Today only</option><option value="3">Next 3 days</option></select></label>
         <label class="f" title="Every leg must have at least this win chance"><span>Each leg wins at least</span><select id="pb-minwin">
           <option value="0" selected>Any</option><option value="0.55">55%</option><option value="0.6">60%</option><option value="0.65">65%</option><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option></select></label>
+        <label class="chk f-sgp" title="Allow two legs from the same game, priced with how they move together"><input id="pb-sgp" type="checkbox"> Same-game legs (up to 2 per game)</label>
         <label class="f"><span>Payout accuracy</span><select id="pb-tol"><option value="0.02">±2%</option><option value="0.03" selected>±3%</option><option value="0.05">±5%</option><option value="0.1">±10%</option></select></label>
       </div>
     </form>
@@ -143,6 +156,7 @@
           <th data-k="stat">Market</th>
           <th data-k="venue">Venue</th>
           <th data-k="yes_ask" class="num" title="Best YES (over) bid / ask">Bid / ask</th>
+          <th data-k="move_6h" class="num" title="YES price change over the last 6 hours">Move</th>
           <th data-k="p_over" class="num" title="Simulated probability of the over">Model</th>
           <th data-k="proj" class="num" title="Simulated mean for this game vs. season average">Proj / avg</th>
           <th data-k="hit_l10" class="num" title="Last-10 games over this line">L10</th>
@@ -172,6 +186,7 @@
     <button class="icon-btn close" type="button" data-close aria-label="Close">✕</button>
     <h2 id="d-name"></h2>
     <p id="d-context" class="muted"></p>
+    <p id="d-notes" class="notes" hidden></p>
     <div id="d-stats" class="chips" role="tablist" aria-label="Stat"></div>
 
     <div class="pricer">
@@ -224,8 +239,13 @@
     effects. With no line posted, the game context is neutral.</p>
   <p><b>Edge</b> = model probability − cost, where cost is the price of the better side plus the taker fee
     (Kalshi 0.07·p·(1−p); Polymarket sports 0.05·p·(1−p)). <b>¼ Kelly</b> is a quarter of the Kelly stake.</p>
+  <p><b>Also factored in:</b> injury reports (players listed out are flagged and skipped; past games without an injured
+    teammate count double), back-to-backs (NBA, NHL), last season's games early in a season, and wind/rain/cold at outdoor
+    football games. The <b>Model check</b> tab shows how the model does against the closing market price, and the trust
+    weight is re-fitted from it. Polymarket prices refresh live in your browser.</p>
   <p><b>Flags.</b> <span class="flag">role+</span>/<span class="flag">role-</span>: last-5 minutes (NBA), ice
-    time (NHL) or touches (NFL) moved ≥20% from the season. <span class="flag">news?</span>: edge ≥ 15¢, which
+    time (NHL) or touches (NFL) moved ≥20% from the season. <span class="flag">moved</span>: the price moved 8¢+
+    against the model's side in the last 6 hours (usually news). <span class="flag">news?</span>: edge ≥ 15¢, which
     usually means the market knows something the box scores don't.</p>
   <p class="muted">In walk-forward backtests the simulation's probabilities beat a simple curve fit and the
     raw hit rate on nearly every stat tested, but rare events (anytime TDs, goals) stay close to coin flips,

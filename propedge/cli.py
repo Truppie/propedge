@@ -18,7 +18,7 @@ from datetime import date
 
 from . import model, stats
 from .context import game_context
-from .sim import simulate
+from .sim import shared_draws, simulate
 from .picks import adj_prob, build_parlays, conservative_edge, money_makers, side_mid, side_prob
 from .markets import fetch_markets
 
@@ -77,7 +77,10 @@ def load_player(name: str, league: str, season: int | None, playoffs: bool, team
     if p is None:
         return None, []
     try:
-        return p, stats.game_log(p.id, league, season=season, include_postseason=playoffs)
+        if season:
+            return p, stats.game_log(p.id, league, season=season, include_postseason=playoffs)
+        # Early in a season, borrow the end of last season so small samples don't swing the model.
+        return p, stats.game_log_with_fallback(p.id, league, include_postseason=playoffs)
     except RuntimeError:
         return p, []  # ESPN has no game log for this player (e.g. hasn't played this season)
 
@@ -313,6 +316,30 @@ def run_scan(a):
         for key, res in ex.map(load, players):
             logs[key] = res
 
+    # Situational adjustments learned from everyone on the board (see adjust.py for what's switched on).
+    from . import adjust
+    by_league = {}
+    for (lg, _name), (p, games) in logs.items():
+        if p is not None and not isinstance(games, str) and games and not str(p.id).startswith("team-"):
+            by_league.setdefault(lg, []).append((games, None))
+    rest_f = {lg: adjust.learn_rest(lv, lg) for lg, lv in by_league.items() if adjust.USE_REST.get(lg)}
+    need_pos = any(adjust.USE_DEFENSE.get(lg) for lg in by_league)
+    pos_of = {}
+    if need_pos:
+        keys = [(lg, p.id) for (lg, _n), (p, g) in logs.items() if p is not None and adjust.USE_DEFENSE.get(lg)]
+        with ThreadPoolExecutor(max_workers=a.workers) as ex:
+            for k, pos in zip(keys, ex.map(lambda k: adjust.position(k[1], k[0]), keys)):
+                pos_of[k] = pos
+        for lg in by_league:
+            by_league[lg] = [(g, pos_of.get((lg, p.id))) for (lgx, _n), (p, g) in logs.items()
+                             if lgx == lg and p is not None and not isinstance(g, str) and g]
+    def_f = {lg: adjust.learn_defense(lv, lg) for lg, lv in by_league.items() if adjust.USE_DEFENSE.get(lg)}
+    notes_of = {}
+    from . import injuries as inj_mod
+    injuries = {lg: inj_mod.fetch(lg) for lg in {m.league for m in mkts}}
+    from . import weather
+    wx_cache = {}
+
     sims = {}
     if a.model == "sim":
         jobs = sorted({(m.league, m.player, m.game_date) for m in mkts})
@@ -328,7 +355,24 @@ def run_scan(a):
                 ctx = game_context(lg, games[-1].team_id, gdate)
             except RuntimeError:
                 ctx = None
-            return job, simulate(games, lg, ctx, n_sims=a.sims, half_life=a.half_life)
+            adj, notes = adjust.for_player(lg, games, pos_of.get((lg, p.id)), ctx.opponent if ctx else None,
+                                           gdate, rest_f.get(lg), def_f.get(lg))
+            gw, inj_notes = inj_mod.teammate_weights(lg, games, injuries.get(lg, {}), p.id)
+            wx_notes = []
+            if lg in ("nfl", "cfb") and ctx is not None and ctx.indoor is False:
+                wkey = (ctx.city, ctx.state, ctx.start)
+                if wkey not in wx_cache:
+                    wx_cache[wkey] = weather.game_weather(ctx.city, ctx.state, ctx.start)
+                wadj, wx_notes = weather.adjustments(lg, wx_cache[wkey])
+                adj = adjust.combine(adj, wadj)
+            notes_of[job] = notes + inj_notes + wx_notes
+            shared = None
+            team, opp = games[-1].team_abbr, (ctx.opponent if ctx else "?")
+            if team and opp and opp != "?" and ctx is not None and ctx.home is not None:
+                gk = f"{lg}|{gdate.isoformat() if gdate else ''}|{'-'.join(sorted([team, opp]))}"
+                shared = shared_draws(gk, team, team if ctx.home else opp, a.sims)
+            return job, simulate(games, lg, ctx, n_sims=a.sims, half_life=a.half_life, adj=adj, game_weights=gw,
+                                 shared=shared)
 
         with ThreadPoolExecutor(max_workers=a.workers) as ex:
             for job, res in ex.map(run, jobs):
@@ -343,6 +387,8 @@ def run_scan(a):
         vals = stat_values(games, m.stat)
         if len(vals) < a.min_games:
             continue
+        cur = [g.stats[m.stat] for g in games if g.season_type != "prev" and m.stat in g.stats]
+        shown = cur or vals   # season average / games played count only this season's games
         est = model.estimate(vals, m.line, m.stat, half_life=a.half_life, prior_games=a.prior)
         sr = sims.get((m.league, m.player, m.game_date))
         p_over, proj, scale = est.p_over, None, None
@@ -369,18 +415,23 @@ def run_scan(a):
             flags.append(f"role{'+' if role > 1 else '-'}")
         if pick.edge >= a.news_edge:
             flags.append("news?")
+        me = injuries.get(m.league, {}).get(str(p.id))
+        if me:
+            flags.append("out" if me["class"] == "out" else "inj?")
         rows.append({
             "venue": m.venue, "league": m.league, "date": m.game_date.isoformat() if m.game_date else "",
             "game": m.game, "player": p.name, "stat": m.stat, "line": m.line,
             "yes_bid": m.yes_bid, "yes_ask": m.yes_ask, "mid": m.mid,
             "p_over": p_over, "p_stat_model": est.p_over, "proj": proj, "team_scale": scale,
             "hit_season": est.p_emp,
-            "hit_l10": sum(v > m.line for v in l10) / len(l10), "avg": statistics.mean(vals),
-            "avg_l5": statistics.mean(vals[-5:]), "games": len(vals),
+            "hit_l10": sum(v > m.line for v in l10) / len(l10), "avg": statistics.mean(shown),
+            "avg_l5": statistics.mean(vals[-5:]), "games": len(cur),
             "side": pick.side, "cost": pick.cost, "p_side": pick.prob, "edge": pick.edge, "roi": pick.roi,
             "kelly": pick.kelly, "role_l5": role, "flags": " ".join(flags),
             "market_id": m.market_id, "url": m.url, "player_id": p.id,
-            "team": team, "opp": opp, "game_key": game_key,
+            "team": team, "opp": opp, "game_key": game_key, "_sim": (m.league, m.player, m.game_date),
+            "notes": "; ".join(notes_of.get((m.league, m.player, m.game_date), [])
+                               + ([f"listed {me['status']}"] if me else [])),
             "start_time": m.start_time.isoformat() if m.start_time else None,
         })
 
@@ -477,6 +528,58 @@ def cmd_parlay(a) -> int:
     print("  Assumes legs from different games are independent and the parlay costs the product of the leg"
           " prices. Kalshi combo quotes can differ; Polymarket has no parlay product, so there you'd buy each"
           " leg separately, which doesn't compound the same way.")
+    return 0
+
+
+# ---------------------------------------------------------------- adjust-check
+
+def cmd_adjust_check(a) -> int:
+    """Walk-forward test of the rest and opponent-defense adjustments on everyone on the board."""
+    from . import adjust
+    from .sim import simulate as _sim
+    tests = {"nba": [("pts", None), ("reb", None)], "nhl": [("sog", "F"), ("sog", "D"), ("saves", "G")],
+             "nfl": [("rec_yds", "WR"), ("rec_yds", "TE"), ("rush_yds", "RB"), ("pass_yds", "QB")]}[a.league]
+    mk = fetch_markets([a.league], ["kalshi", "polymarket"])
+    names = sorted({m.player for m in mk})
+    if not names:
+        print("No open markets in this league to take players from.")
+        return 1
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        loaded = list(ex.map(lambda n: load_player(n, a.league, None, False), names))
+    data = [(p, g, adjust.position(p.id, a.league)) for p, g in loaded if p is not None and g]
+    logs = [(g, pos) for _, g, pos in data]
+    print(f"{len(data)} players; learning factors at each test date …", file=sys.stderr)
+    cache, res = {}, {k: [] for k in ("none", "rest", "defense", "both")}
+    for p, games, pos in data:
+        for st, want in tests:
+            if want and pos != want:
+                continue
+            gs = [g for g in games if st in g.stats and g.season_type != "prev"]
+            for i in range(8, len(gs)):
+                hist, g = gs[:i], gs[i]
+                day = adjust._us(g.date)
+                if day not in cache:
+                    cache[day] = (adjust.learn_rest(logs, a.league, day), adjust.learn_defense(logs, a.league, day))
+                rest, dfn = cache[day]
+                base = statistics.mean(x.stats[st] for x in hist)
+                if base <= 0:
+                    continue
+                for name, R, D in (("none", None, None), ("rest", rest, None), ("defense", None, dfn), ("both", rest, dfn)):
+                    saved = (adjust.USE_REST.get(a.league), adjust.USE_DEFENSE.get(a.league))
+                    adjust.USE_REST[a.league], adjust.USE_DEFENSE[a.league] = True, True
+                    adj, _ = adjust.for_player(a.league, hist, pos, g.opponent, day, R, D)
+                    adjust.USE_REST[a.league], adjust.USE_DEFENSE[a.league] = saved
+                    r = _sim(hist, a.league, None, n_sims=2000, seed=i, adj=adj)
+                    if not r or not r.has(st):
+                        continue
+                    for off in (-0.2, 0.0, 0.2):
+                        line = max(0.5, round(base * (1 + off)) - 0.5)
+                        res[name].append((r.prob_over(st, line)[0], 1.0 if g.stats[st] > line else 0.0))
+    for k, v in res.items():
+        if v:
+            print(f"  {k:<8} n={len(v):6d}  Brier {sum((p - y) ** 2 for p, y in v) / len(v):.4f}")
+    print(f"Currently on: rest={adjust.USE_REST.get(a.league)}, defense={adjust.USE_DEFENSE.get(a.league)}"
+          " (switches in propedge/adjust.py; lower Brier is better)")
     return 0
 
 
@@ -662,7 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("export", help="write JSON data for the static website (site/)")
     p.add_argument("--out", default="site/data", help="output folder (default site/data)")
-    p.add_argument("--history", help="pick-history JSON to continue from (default: <out>/history.json)")
+    p.add_argument("--state", default=".state",
+                   help="folder holding history.json and market snapshots between runs (default .state)")
     p.add_argument("--league", "-l", choices=LEAGUE_CHOICES + ["all"], default="all")
     p.add_argument("--venue", "-v", choices=["kalshi", "polymarket", "all"], default="all")
     p.add_argument("--min-games", type=int, default=5)
@@ -685,6 +789,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", choices=["sim", "stat"], default="sim", help="which model's calibration table to show")
     model_args(p)
     p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("adjust-check", help="backtest the rest / opponent-defense adjustments for a league")
+    p.add_argument("--league", "-l", choices=["nba", "nfl", "nhl"], required=True)
+    p.set_defaults(func=cmd_adjust_check)
 
     p = sub.add_parser("stats", help="list stat keys per league")
     p.add_argument("--league", "-l", choices=LEAGUE_CHOICES + ["all"], default="all")

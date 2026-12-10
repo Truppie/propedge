@@ -198,7 +198,8 @@ def parlay_candidates(rows: list[dict], leagues=None, venues=None, rules: dict =
 
 def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: int = 2, tol: float = 0.05,
                   leagues=None, venues=None, k: int = 3, beam: int | None = None, min_leg_win: float = 0.0,
-                  dates=None, now: datetime | None = None, locked=(), excluded=(), max_shared: int = 1) -> list[dict]:
+                  dates=None, now: datetime | None = None, locked=(), excluded=(), max_shared: int = 1,
+                  same_game: bool = False, pairs: dict | None = None) -> list[dict]:
     """Parlays whose payout is within ±tol of `target`, ranked by win chance at that payout.
 
     Beam search over legs (one per game, one per player). `locked` leg ids are always included;
@@ -227,8 +228,6 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
     lock_ids = {l["id"] for l in lock_legs}
     lock_g = {l["g"] for l in lock_legs}
     lock_p = {l["pl"] for l in lock_legs}
-    cands = [c for c in sorted(best.values(), key=lambda c: c["e"], reverse=True)
-             if c["id"] not in lock_ids and c["g"] not in lock_g and c["pl"] not in lock_p][:400]
 
     lt = math.log(target)
     lo, hi = math.log(target * (1 - tol)), math.log(target * (1 + tol))
@@ -237,31 +236,69 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
     if base_w > hi or len(lock_legs) > max_legs:
         return []
 
-    # state: (sum_e, sum_w, idx_tuple, games, players)
-    states = [(base_e, base_w, (), frozenset(lock_g), frozenset(lock_p))]
-    finals = []
-    if len(lock_legs) >= min_legs and lo <= base_w <= hi:
-        finals.append(states[0])
+    per_game = 2 if same_game else 1
+    pairs = pairs or {}
+
+    def joint(pa, pb, phi):
+        j = pa * pb + phi * math.sqrt(max(pa * (1 - pa) * pb * (1 - pb), 0))
+        return min(max(j, max(0.0, pa + pb - 1) + 1e-6), min(pa, pb))
+
+    def add(state, j):
+        """Add candidate j; returns the new state or None. A second leg from a game uses the pair's
+        correlation for the win chance, and prices the payout as a correlation-aware combo would."""
+        se, sw, idx, gl, ps = state
+        c = cands[j]
+        if c["pl"] in ps:
+            return None
+        here = [i for (g, i) in gl if g == c["g"]]
+        if len(here) >= per_game:
+            return None
+        if not here:
+            return (se + c["e"], sw + c["w"], idx + (j,), gl | {(c["g"], j)}, ps | {c["pl"]})
+        a_ = lock_by_idx.get(here[0]) or cands[here[0]]
+        key = "~".join(sorted([a_["id"], c["id"]]))
+        phi = pairs.get(key, 0.0)
+        pa, pc = a_["p_adj"], c["p_adj"]
+        ma, mc = side_mid(a_), side_mid(c)
+        P, Pm = joint(pa, pc, phi), joint(ma, mc, phi)
+        dw = c["w"] + math.log(ma * mc / Pm)
+        de = math.log(P / pa) + dw
+        return (se + de, sw + dw, idx + (j,), gl | {(c["g"], j)}, ps | {c["pl"]})
+
+    # locked legs are pre-placed with negative indexes so add() can find them
+    lock_by_idx = {-(i + 1): l for i, l in enumerate(lock_legs)}
+    gl0 = frozenset((l["g"], -(i + 1)) for i, l in enumerate(lock_legs))
+    state0 = (base_e, base_w, (), gl0, frozenset(lock_p))
+    if same_game:   # locked legs' games may take one more leg
+        lock_g = set()
+    cands = [c for c in sorted(best.values(), key=lambda c: c["e"], reverse=True)
+             if c["id"] not in lock_ids and (same_game or c["g"] not in lock_g) and c["pl"] not in lock_p][:400]
     w_min = min((c["w"] for c in cands), default=0.0)
     w_max = max((c["w"] for c in cands), default=0.0)
+    states = [state0]
+    finals = []
+    if len(lock_legs) >= min_legs and lo <= base_w <= hi:
+        finals.append(state0)
     for depth in range(len(lock_legs) + 1, max_legs + 1):
         need = max(min_legs - depth, 0)      # legs still required after this one
         room = max_legs - depth              # legs still allowed after this one
         nxt = []
-        for se, sw, idx, gs, ps in states:
+        for st in states:
+            idx = st[2]
             start = idx[-1] + 1 if idx else 0
             for j in range(start, len(cands)):
-                c = cands[j]
-                w = sw + c["w"]
-                if w > hi or c["g"] in gs or c["pl"] in ps:
+                if st[1] + cands[j]["w"] > hi + 0.5:
                     continue
+                ns = add(st, j)
+                if ns is None:
+                    continue
+                w = ns[1]
                 # prune partial parlays that can no longer land in the payout window
-                if w + need * w_min > hi or w + room * w_max < lo:
+                if w > hi or w + need * w_min > hi or w + room * w_max < lo:
                     continue
-                st = (se + c["e"], w, idx + (j,), gs | {c["g"]}, ps | {c["pl"]})
-                nxt.append(st)
+                nxt.append(ns)
                 if depth >= min_legs and lo <= w <= hi:
-                    finals.append(st)
+                    finals.append(ns)
         # keep states most likely to finish well: high edge, and on pace for the target
         pace = lt * depth / min_legs if depth < min_legs else lt
         nxt.sort(key=lambda s: s[0] - 0.02 * abs(pace - s[1]), reverse=True)
@@ -276,11 +313,12 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
             continue
         legs = lock_legs + [cands[j] for j in idx]
         payout = math.exp(sw)
-        p_hit = math.prod(l["p_adj"] for l in legs)
+        p_hit = math.exp(se - sw)                    # = product of win chances, with same-game pairs joint
         picked.append({
             "_idx": idx, "legs": legs, "payout": payout, "p_hit": p_hit,
             "implied": 1 / payout, "ev": p_hit * payout - 1,
             "kelly": max(0.0, (p_hit * payout - 1) / (payout - 1)),
+            "same_game": len({l["g"] for l in legs}) < len(legs),
         })
         if len(picked) >= k:
             break

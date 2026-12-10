@@ -43,39 +43,35 @@ jobs:
           key: propedge-${{ github.run_id }}
           restore-keys: propedge-
 
-      # The track record lives in history.json on its own `history` branch (keeps main clean).
-      - name: Load pick history
+      # State carried between runs lives on its own `history` branch (keeps main clean):
+      # history.json (picks + results), markets.json.gz (price snapshots), market_log.csv.gz (graded markets).
+      - name: Load state
         run: |
+          mkdir -p "$RUNNER_TEMP/state"
           if git fetch --depth=1 origin history 2>/dev/null; then
-            git show FETCH_HEAD:history.json > "$RUNNER_TEMP/history.json"
+            git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/state"
           else
-            echo "No history branch yet; starting a new track record."
+            echo "No history branch yet; starting fresh."
           fi
+          ls -la "$RUNNER_TEMP/state"
 
       - name: Build data
-        run: |
-          if [ -f "$RUNNER_TEMP/history.json" ]; then
-            python -m propedge export --out site/data --history "$RUNNER_TEMP/history.json"
-          else
-            python -m propedge export --out site/data
-          fi
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python -m propedge export --out site/data --state "$RUNNER_TEMP/state"
 
-      - name: Save pick history
+      - name: Save state
         continue-on-error: true   # a failed save shouldn't stop the site from publishing
         run: |
+          cd "$RUNNER_TEMP/state"
+          git init -q -b history
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch --depth=1 origin history 2>/dev/null; then
-            git worktree add --detach "$RUNNER_TEMP/hist" FETCH_HEAD
-            cd "$RUNNER_TEMP/hist" && git checkout -q -B history
-          else
-            git worktree add --detach "$RUNNER_TEMP/hist"
-            cd "$RUNNER_TEMP/hist" && git checkout -q --orphan history && git rm -rq --cached . && git clean -fdxq
-          fi
-          cp "$GITHUB_WORKSPACE/site/data/history.json" history.json
-          git add history.json
-          git diff --cached --quiet || git commit -q -m "Update pick history"
-          git push -q origin history
+          git add -A
+          git commit -q -m "State as of $(date -u +%Y-%m-%dT%H:%MZ)"
+          # One commit, replaced each run, so the branch never grows.
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" history
 
       - uses: actions/upload-pages-artifact@v3
         with:

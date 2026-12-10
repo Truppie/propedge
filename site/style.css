@@ -296,3 +296,13 @@ tr.locked td { background: var(--surface-2); }
 .btn.track.on { background: var(--surface-2); }
 .p-foot .note { font-size: 12px; }
 .prl .rm { margin-left: auto; }
+
+.up, .down { color: var(--text-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.notes { font-size: 13px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 4px 0 0; }
+.leg-note { font-style: italic; }
+
+.f-sgp { align-self: flex-end; padding-bottom: 9px; }
+
+.live-status { font-size: 12px; }
+.live-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--pos); margin-right: 5px; vertical-align: middle; }

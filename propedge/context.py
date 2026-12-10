@@ -32,6 +32,10 @@ class Context:
     exp_margin: float = 0.0              # player's team minus opponent, expected
     total: float | None = None
     details: str = ""                    # e.g. "NY -4.5, O/U 208.5 (DraftKings)"
+    city: str | None = None              # stadium (for weather)
+    state: str | None = None
+    indoor: bool | None = None
+    start: object = None                 # kickoff (datetime, UTC)
 
 
 def _scoreboard(league: str, d: date) -> list[dict]:
@@ -51,6 +55,14 @@ def _parse(league: str, comp: dict, team_id: str, d: date) -> Context | None:
     opp = next((t for t in teams if t is not me), {})
     ctx = Context(has_line=False, opponent=opp.get("team", {}).get("abbreviation", "?"),
                   home=me.get("homeAway") == "home", game_date=d)
+    venue = comp.get("venue") or {}
+    addr = venue.get("address") or {}
+    ctx.city, ctx.state, ctx.indoor = addr.get("city"), addr.get("state"), venue.get("indoor")
+    try:
+        from datetime import datetime as _dt
+        ctx.start = _dt.fromisoformat(str(comp.get("date", "")).replace("Z", "+00:00"))
+    except ValueError:
+        ctx.start = None
     odds = (comp.get("odds") or [None])[0]
     if not odds or odds.get("overUnder") is None:
         return ctx

@@ -74,11 +74,11 @@ def _pick_id(r: dict) -> str:
     return "|".join(str(r.get(k)) for k in ("league", "player_id", "stat", "line", "side", "date", "venue"))
 
 
-def log_picks(h: dict, money_makers: list[dict], now: datetime | None = None) -> int:
-    """Add MONEY MAKERS not seen before. Returns how many were added."""
+def log_picks(h: dict, money_makers: list[dict], now: datetime | None = None) -> list[dict]:
+    """Add MONEY MAKERS not seen before. Returns the newly added picks (for alerts)."""
     stamp = (now or _now()).isoformat(timespec="seconds")
     seen = {p["id"] for p in h["picks"]}
-    added = 0
+    added = []
     for r in money_makers:
         pid = _pick_id(r)
         if pid in seen:
@@ -93,7 +93,7 @@ def log_picks(h: dict, money_makers: list[dict], now: datetime | None = None) ->
             "url": r.get("url"), "status": "pending", "actual": None,
         })
         seen.add(pid)
-        added += 1
+        added.append(r)
     return added
 
 
