@@ -28,6 +28,55 @@
     Prices are as of the update time above. Not financial advice.
   </p>
 
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button type="button" role="tab" data-tab="all" class="on" aria-selected="true">All markets</button>
+    <button type="button" role="tab" data-tab="mm" class="mm-tab" aria-selected="false">MONEY MAKERS</button>
+    <button type="button" role="tab" data-tab="parlay" aria-selected="false">Parlay builder</button>
+  </nav>
+
+  <section id="tab-mm" class="tabpanel" hidden>
+    <h2 class="tab-h">MONEY MAKERS</h2>
+    <p class="muted tab-sub">The strongest picks on the board right now: at most 5, and fewer when fewer qualify.
+      Refreshed with every update.</p>
+    <div id="mm-cards" class="cards"></div>
+    <details class="rules">
+      <summary>What it takes to make this list</summary>
+      <ul>
+        <li><b>Win chance</b> is the model's probability pulled halfway toward the market price, because prop markets
+          are sharp and big disagreements usually mean news the model can't see. Edges use this number.</li>
+        <li>The game simulation <i>and</i> the stat model both favour the side (the lower of the two is used).</li>
+        <li>Model within 15 points of the market; last-10 games back the side; no <span class="flag">news?</span>
+          or <span class="flag">role±</span> flag.</li>
+        <li>Win chance at least 50%; edge ≥ 3¢ per $1 after the taker fee; bid/ask spread ≤ 6¢; price 25–85¢; ≥ 8 games played;
+          sportsbook line posted for the game; one pick per player and per game.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="tab-parlay" class="tabpanel" hidden>
+    <h2 class="tab-h">Parlay builder</h2>
+    <p class="muted tab-sub">Enter the payout you want. It finds the legs that reach it with the highest win chance
+      (one leg per game, so legs don't move together).</p>
+    <form id="pb-form" class="filters pb-form">
+      <label class="fld">Payout <input id="pb-target" type="text" value="2.7x" inputmode="decimal" aria-describedby="pb-hint"></label>
+      <label class="fld">Max legs <select id="pb-legs"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
+      <div class="seg" role="group" aria-label="League" id="pb-league">
+        <button type="button" data-v="all" class="on">All</button>
+        <button type="button" data-v="nba">NBA</button>
+        <button type="button" data-v="nfl">NFL</button>
+        <button type="button" data-v="nhl">NHL</button>
+      </div>
+      <label class="fld">Venue <select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
+      <button type="submit" class="btn primary">Build parlay</button>
+    </form>
+    <p id="pb-hint" class="muted small">Accepts 2.7, 2.7x or American odds like +170.</p>
+    <div id="pb-out"></div>
+    <p class="muted small">Payout assumes the parlay costs the product of the leg prices (fees included) and that legs
+      from different games are independent. Kalshi combo quotes can differ from that, so compare before buying.
+      Polymarket has no parlay product: there you'd buy each leg on its own, which doesn't compound the same way.</p>
+  </section>
+
+  <section id="tab-all" class="tabpanel">
   <section class="filters" aria-label="Filters">
     <div class="seg" role="group" aria-label="League" id="f-league">
       <button type="button" data-v="all" class="on">All</button>
@@ -72,6 +121,7 @@
     </table>
   </div>
   <div class="more-wrap"><button id="more" type="button" class="btn" hidden>Show more</button></div>
+  </section>
 
   <footer class="foot muted">
     Data: ESPN (stats &amp; DraftKings lines), Kalshi, Polymarket. Updated automatically by a GitHub Action.

@@ -19,6 +19,7 @@ from datetime import date
 from . import model, stats
 from .context import game_context
 from .sim import simulate
+from .picks import adj_prob, build_parlays, conservative_edge, money_makers, side_mid, side_prob
 from .markets import fetch_markets
 
 LEAGUE_CHOICES = list(stats.LEAGUES)
@@ -338,6 +339,11 @@ def run_scan(a):
             continue
         l10 = vals[-10:]
         role = role_change(games, m.league)
+        team = games[-1].team_abbr
+        opp = sr.context.opponent if (sr is not None and sr.context.opponent != "?") else ""
+        gdate = m.game_date.isoformat() if m.game_date else ""
+        game_key = (f"{m.league}|{gdate}|{'-'.join(sorted([team, opp]))}" if team and opp
+                    else f"{m.league}|{gdate}|{m.game}")
         flags = []
         if role is not None and abs(role - 1) >= a.role_threshold:
             flags.append(f"role{'+' if role > 1 else '-'}")
@@ -354,6 +360,7 @@ def run_scan(a):
             "side": pick.side, "cost": pick.cost, "p_side": pick.prob, "edge": pick.edge, "roi": pick.roi,
             "kelly": pick.kelly, "role_l5": role, "flags": " ".join(flags),
             "market_id": m.market_id, "url": m.url, "player_id": p.id,
+            "team": team, "opp": opp, "game_key": game_key,
             "start_time": m.start_time.isoformat() if m.start_time else None,
         })
 
@@ -398,6 +405,56 @@ def cmd_scan(a) -> int:
     if unmatched:
         sample = ", ".join(sorted(unmatched)[:8])
         print(f"Could not match {len(unmatched)} player name(s) to ESPN: {sample}{' …' if len(unmatched) > 8 else ''}")
+    return 0
+
+
+# ---------------------------------------------------------------- picks / parlay
+
+def _leg_line(r) -> str:
+    side = "OVER" if r["side"] == "YES" else "UNDER"
+    return (f"{r['player']:<22} {stats.STATS[r['league']].get(r['stat'], r['stat']):<22} {side:<5} {fmt_num(r['line']):>6}"
+            f"   {r['venue']:<10} cost {cents(r['cost'])}  market {pct(side_mid(r))}  model {pct(side_prob(r))}"
+            f"  win chance {pct(adj_prob(r))}  edge {100 * conservative_edge(r):+.1f}¢"
+            f"   {r['league'].upper()} {r['date'][5:]} {r['game']}")
+
+
+def cmd_picks(a) -> int:
+    rows, *_ = run_scan(a)
+    mm = money_makers(rows)
+    print("\nMONEY MAKERS — strongest edges that pass every safety filter\n")
+    if not mm:
+        print("  Nothing qualifies right now. That's normal; it's a strict filter.")
+    for i, r in enumerate(mm, 1):
+        print(f"  {i}. {_leg_line(r)}")
+        print(f"     {r['url']}")
+    if 0 < len(mm) < 3:
+        print("\n  Fewer than 3 picks qualify right now; the list isn't padded with weaker ones.")
+    print("\n  win chance = model probability pulled halfway to the market price (markets are sharp); edge uses it."
+          "\n  Filters: no flags; simulation AND stat model favour the side; model within 15 points of the market;"
+          " last-10 form agrees; win chance ≥ 50%; edge ≥ 3¢ after fees; spread ≤ 6¢; price 25–85¢; ≥ 8 games; sportsbook line"
+          " posted; one pick per player and per game.")
+    return 0
+
+
+def cmd_parlay(a) -> int:
+    rows, *_ = run_scan(a)
+    leagues = None if a.league == "all" else [a.league]
+    venues = None if a.venue == "all" else [a.venue]
+    ps = build_parlays(rows, a.target, max_legs=a.max_legs, min_legs=a.min_legs, tol=a.tol,
+                       leagues=leagues, venues=venues, k=a.options)
+    print(f"\nParlays paying ~{a.target:g}x (±{100 * a.tol:.0f}%), ranked by how likely the model thinks they are\n")
+    if not ps:
+        print("  No combination of qualifying legs reaches that payout. Try another target, more legs, or 'all' venues.")
+        return 0
+    for i, p in enumerate(ps, 1):
+        print(f"  Option {i}: pays {p['payout']:.2f}x · win chance {100 * p['p_hit']:.1f}%"
+              f" (market implies {100 * p['implied']:.1f}%) · EV {100 * p['ev']:+.1f}% per $1")
+        for r in p["legs"]:
+            print(f"     • {_leg_line(r)}")
+        print()
+    print("  Assumes legs from different games are independent and the parlay costs the product of the leg"
+          " prices. Kalshi combo quotes can differ; Polymarket has no parlay product, so there you'd buy each"
+          " leg separately, which doesn't compound the same way.")
     return 0
 
 
@@ -554,6 +611,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sims", type=int, default=10000, help="simulations per player-game (default 10000)")
     model_args(p)
     p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser("picks", help="MONEY MAKERS: the 3-5 strongest picks")
+    p.add_argument("--league", "-l", choices=LEAGUE_CHOICES + ["all"], default="all")
+    p.add_argument("--venue", "-v", choices=["kalshi", "polymarket", "all"], default="all")
+    p.add_argument("--sims", type=int, default=10000)
+    p.add_argument("--workers", type=int, default=8)
+    model_args(p)
+    p.set_defaults(func=cmd_picks, player=None, stat=None, date=None, max_spread=None, min_games=5, poly_fee=None,
+                   role_threshold=0.2, news_edge=0.15, model="sim")
+
+    p = sub.add_parser("parlay", help="build the most likely parlay for a target payout, e.g. --target 2.7")
+    p.add_argument("--league", "-l", choices=LEAGUE_CHOICES + ["all"], default="all")
+    p.add_argument("--venue", "-v", choices=["kalshi", "polymarket", "all"], default="all")
+    p.add_argument("--target", type=float, required=True, help="payout multiplier, e.g. 2.7")
+    p.add_argument("--max-legs", type=int, default=4)
+    p.add_argument("--min-legs", type=int, default=2)
+    p.add_argument("--tol", type=float, default=0.05, help="allowed payout miss, fraction (default 0.05)")
+    p.add_argument("--options", type=int, default=3, help="how many alternative parlays to show")
+    p.add_argument("--sims", type=int, default=10000)
+    p.add_argument("--workers", type=int, default=8)
+    model_args(p)
+    p.set_defaults(func=cmd_parlay, player=None, stat=None, date=None, max_spread=None, min_games=5, poly_fee=None,
+                   role_threshold=0.2, news_edge=0.15, model="sim")
 
     p = sub.add_parser("export", help="write JSON data for the static website (site/)")
     p.add_argument("--out", default="site/data", help="output folder (default site/data)")

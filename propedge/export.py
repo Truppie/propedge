@@ -107,18 +107,21 @@ def export(a, run_scan) -> int:
 
     keep = ["venue", "league", "date", "game", "player", "player_id", "stat", "line", "yes_bid", "yes_ask",
             "p_over", "p_stat_model", "proj", "team_scale", "hit_l10", "avg", "avg_l5", "games",
-            "side", "cost", "edge", "kelly", "flags", "url", "start_time"]
+            "side", "cost", "edge", "kelly", "flags", "url", "start_time", "team", "opp", "game_key"]
     rows = [{k: (round(r[k], 3) if isinstance(r[k], float) else r[k]) for k in keep} for r in rows]
     for r in rows:
         for k, v in list(r.items()):
             r[k] = _clean(v)
     labels = {lg: stats.STATS[lg] for lg in stats.STATS}
+    from .picks import MM_RULES, money_makers
+    mm = money_makers(rows)
     meta = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "version": __version__, "model": a.model, "sims": a.sims, "half_life": a.half_life,
         "news_edge": a.news_edge, "role_threshold": a.role_threshold,
         "markets": len(rows), "players": len(fresh),
         "unmatched": sorted(unmatched)[:200], "labels": labels,
+        "money_makers": mm, "mm_rules": {k: list(v) if isinstance(v, tuple) else v for k, v in MM_RULES.items()},
     }
     with open(os.path.join(out, "props.json"), "w") as f:
         json.dump({"meta": meta, "rows": rows}, f, separators=(",", ":"))

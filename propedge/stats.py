@@ -99,6 +99,7 @@ class Game:
     season_type: str
     stats: dict = field(default_factory=dict)
     team_id: str = ""
+    team_abbr: str = ""
     team_pts: float | None = None   # this player's team score in the game
     opp_pts: float | None = None
 
@@ -263,6 +264,7 @@ def game_log(player_id: str, league: str, season: int | None = None,
                     home=home, result=m.get("gameResult", ""),
                     season_type=stype, stats=derived,
                     team_id=str((m.get("team") or {}).get("id", "")),
+                    team_abbr=(m.get("team") or {}).get("abbreviation", ""),
                     team_pts=hs if home else as_, opp_pts=as_ if home else hs,
                 )
     return sorted(games.values(), key=lambda x: x.date)

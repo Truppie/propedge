@@ -27,7 +27,7 @@ Data comes from free public APIs, and no account or API key is needed:
 * a game-by-game chart;
 * a pricer for any line.
 
-A GitHub Action (`.github/workflows/site.yml`) runs the model every hour and publishes the result
+A GitHub Action (`.github/workflows/site.yml`) runs the model every 30 minutes and publishes the result
 to GitHub Pages. Nothing needs a server.
 
 ### Set it up
@@ -37,7 +37,7 @@ to GitHub Pages. Nothing needs a server.
 2. In the repo, go to **Settings → Pages → Build and deployment → Source** and choose **GitHub Actions**.
 3. Open the **Actions** tab → **Update site** → **Run workflow**, or just push.
 
-The site appears at `https://<your-username>.github.io/<repo-name>/` and then refreshes hourly.
+The site appears at `https://<your-username>.github.io/<repo-name>/` and then refreshes every 30 minutes.
 
 * **Run more or less often:** edit the `cron` line in the workflow. GitHub may delay scheduled runs by a few minutes.
 * **Inactive repos:** GitHub pauses schedules in a public repo after 60 days with no commits. Re-enable them on the Actions tab.
@@ -101,6 +101,45 @@ This plays the player's next game 20,000 times and prints, for every stat:
 
 The game header shows the opponent, the betting line, and the implied team total compared
 with the player's usual games.
+
+### `picks`: MONEY MAKERS
+
+```bash
+python -m propedge picks
+```
+
+This lists up to 5 of the strongest picks, and fewer (even none) when fewer qualify. The site shows the
+same list on its **MONEY MAKERS** tab. A pick must pass every check:
+
+* **Win chance at least 50%.** Win chance is the model's probability pulled halfway toward the market
+  price. Markets are sharp, and big disagreements usually mean news the model can't see.
+* **Both models agree.** The simulation and the stat model both favor the side.
+* **No wild disagreement.** The model is within 15 points of the market.
+* **Recent form agrees.** The last 10 games back the side.
+* **No flags.**
+* **Market quality.** At least 3¢ edge after fees, a spread of 6¢ or less, a price of 25–85¢, and at least 8 games played.
+* **Context.** A sportsbook line is posted for the game.
+* **Spread out.** At most one pick per player and per game.
+
+### `parlay`: the most likely parlay for a target payout
+
+```bash
+python -m propedge parlay --target 2.7               # ~2.7x, up to 4 legs, both venues
+python -m propedge parlay --target 4 -v kalshi --max-legs 5
+```
+
+At a fixed payout, the most likely parlay is the one with the most combined edge, so the builder
+searches for the legs with the largest total log(win chance / price) whose payout lands within ±5% of
+the target. Legs follow these rules:
+
+* one per game and one per player, so they're close to independent;
+* no flagged rows;
+* +EV on the market-anchored win chance.
+
+It shows the best 3 options. The site's **Parlay builder** tab runs the same search in the browser and also takes American odds (`+170`).
+
+Payout assumes the parlay costs the product of the leg prices. Kalshi combo quotes can differ.
+Polymarket has no parlay product, so there you'd buy legs separately.
 
 ### `player`: look closely at one line
 

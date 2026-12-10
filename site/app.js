@@ -47,7 +47,9 @@
       state.rows = d.rows; state.meta = d.meta;
       $("#updated").textContent = `Updated ${ago(d.meta.generated_at)} · ${d.meta.markets.toLocaleString()} markets`;
       $("#updated").title = new Date(d.meta.generated_at).toLocaleString();
-      fillSelects(); readHash(); render();
+      fillSelects(); render(); renderMM();
+      const h = location.hash.slice(1);
+      if (h === "mm" || h === "parlay") showTab(h); else readHash();
     })
     .catch((e) => {
       $("#updated").textContent = "No data yet";
@@ -372,6 +374,155 @@
 
   let rz;
   addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (!drawer.hidden && state.player) drawStat(); }, 150); });
+
+
+  // ---------------------------------------------------------------- tabs
+  function showTab(t) {
+    $$(".tabs button").forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
+    $$(".tabpanel").forEach((p) => (p.hidden = p.id !== `tab-${t}`));
+    if (!location.hash.startsWith("#p=")) history.replaceState(null, "", t === "all" ? location.pathname : `#${t}`);
+  }
+  $(".tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) showTab(b.dataset.tab); });
+
+  // ---------------------------------------------------------------- picks math (mirrors propedge/picks.py)
+  const TRUST = 0.5, MAX_DISAGREE = 0.15;
+  const sideProb = (r, k = "p_over") => (r[k] == null ? null : r.side === "YES" ? r[k] : 1 - r[k]);
+  const sideMid = (r) => {
+    if (r.yes_bid == null || r.yes_ask == null) return null;
+    const m = (r.yes_bid + r.yes_ask) / 2; return r.side === "YES" ? m : 1 - m;
+  };
+  const modelProb = (r) => Math.min(...[sideProb(r), sideProb(r, "p_stat_model")].filter((x) => x != null));
+  const adjProb = (r) => { const m = sideMid(r); return m == null ? null : m + TRUST * (modelProb(r) - m); };
+  const consEdge = (r) => { const p = adjProb(r); return p == null ? -1 : p - r.cost; };
+  const disagree = (r) => { const m = sideMid(r); return m == null ? 1 : Math.abs(modelProb(r) - m); };
+  const pickText = (r) => `${r.side === "YES" ? "OVER" : "UNDER"} ${fmtN(r.line)} ${label(r.league, r.stat)}`;
+  const venueName = (v) => (v === "kalshi" ? "Kalshi" : "Polymarket");
+
+  // ---------------------------------------------------------------- MONEY MAKERS
+  function renderMM() {
+    const mm = state.meta?.money_makers || [];
+    const box = $("#mm-cards");
+    if (!mm.length) {
+      box.innerHTML = `<div class="empty">Nothing clears the bar right now. That's normal: the list only shows picks that pass every
+        filter below, and it never pads with weaker ones. Check back after the next update.</div>`;
+      return;
+    }
+    box.innerHTML = mm.map((r, i) => {
+      const kelly = Math.max(0, (r.p_adj - r.cost) / (1 - r.cost)) / 4;
+      return `<article class="card">
+        <div class="rank">#${i + 1} · ${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(r.game)}</div>
+        <h3>${esc(r.player)}</h3>
+        <div class="pick"><b>${esc(pickText(r))}</b></div>
+        <div class="meta">Buy ${r.side} on ${venueName(r.venue)} at ${cents(r.cost)} incl. fee · market says ${pct(r.p_mkt)}</div>
+        <div class="nums">
+          <div><div class="k">Win chance</div><div class="v">${pct(r.p_adj)}</div></div>
+          <div><div class="k">Edge / $1</div><div class="v pos">+${(100 * r.cons_edge).toFixed(1)}¢</div></div>
+          <div><div class="k">¼ Kelly</div><div class="v">${(100 * kelly).toFixed(1)}%</div></div>
+        </div>
+        <div class="meta">Simulation ${pct(sideProb(r))} · stat model ${pct(sideProb(r, "p_stat_model"))} · last 10: ${pct(r.side === "YES" ? r.hit_l10 : 1 - r.hit_l10)}</div>
+        <div class="acts"><button type="button" data-mm="${i}">See simulation</button>
+          <a href="${esc(r.url)}" target="_blank" rel="noopener">Open on ${venueName(r.venue)} ↗</a></div>
+      </article>`;
+    }).join("") + (mm.length < 3 ? `<div class="empty">Only ${mm.length} pick${mm.length > 1 ? "s" : ""} qualif${mm.length > 1 ? "y" : "ies"} right now. The list isn't padded with weaker ones.</div>` : "");
+  }
+  $("#mm-cards").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-mm]"); if (!b) return;
+    const m = state.meta.money_makers[+b.dataset.mm];
+    const row = state.rows.find((r) => r.league === m.league && r.player_id === m.player_id && r.stat === m.stat && r.line === m.line && r.venue === m.venue) || m;
+    openPlayer(row);
+  });
+
+  // ---------------------------------------------------------------- parlay builder
+  let pbLeague = "all";
+  $("#pb-league").addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    $$("button", $("#pb-league")).forEach((x) => x.classList.toggle("on", x === b)); pbLeague = b.dataset.v;
+  });
+
+  function parseTarget(s) {
+    const t = String(s).trim().toLowerCase().replace(/x$/, "").trim();
+    if (/^[+-]\d+$/.test(t) && Math.abs(+t) >= 100) { const o = +t; return o > 0 ? 1 + o / 100 : 1 + 100 / -o; }
+    const v = parseFloat(t); return isFinite(v) ? v : NaN;
+  }
+
+  function parlayCandidates(leagues, venues) {
+    const best = new Map();
+    for (const r of state.rows) {
+      if (leagues && !leagues.includes(r.league)) continue;
+      if (venues && !venues.includes(r.venue)) continue;
+      if (r.flags || r.yes_bid == null || r.yes_ask == null || r.yes_ask - r.yes_bid > 0.10) continue;
+      if (r.cost < 0.20 || r.cost > 0.92 || (r.games || 0) < 6) continue;
+      if (sideProb(r) == null || disagree(r) > MAX_DISAGREE || consEdge(r) <= 0.005) continue;
+      const p = adjProb(r);
+      const c = { r, p, w: -Math.log(r.cost), e: Math.log(p / r.cost),
+        g: r.game_key || `${r.league}|${r.date}|${r.game}`, pl: `${r.league}|${r.player_id}` };
+      const key = `${r.league}|${r.player_id}|${r.stat}|${r.side}`;
+      if (!best.has(key) || c.e > best.get(key).e) best.set(key, c);
+    }
+    return [...best.values()].sort((a, b) => b.e - a.e).slice(0, 400);
+  }
+
+  function buildParlays(target, maxLegs, minLegs = 2, tol = 0.05, leagues = null, venues = null, k = 3, beam = 2500) {
+    const cands = parlayCandidates(leagues, venues);
+    const lt = Math.log(target), lo = Math.log(target * (1 - tol)), hi = Math.log(target * (1 + tol));
+    let states = [{ se: 0, sw: 0, idx: [], gs: new Set(), ps: new Set() }];
+    const finals = [];
+    for (let depth = 1; depth <= maxLegs; depth++) {
+      const nxt = [];
+      for (const s of states) {
+        const start = s.idx.length ? s.idx[s.idx.length - 1] + 1 : 0;
+        for (let j = start; j < cands.length; j++) {
+          const c = cands[j], w = s.sw + c.w;
+          if (w > hi || s.gs.has(c.g) || s.ps.has(c.pl)) continue;
+          const st = { se: s.se + c.e, sw: w, idx: [...s.idx, j], gs: new Set(s.gs).add(c.g), ps: new Set(s.ps).add(c.pl) };
+          nxt.push(st);
+          if (depth >= minLegs && w >= lo && w <= hi) finals.push(st);
+        }
+      }
+      nxt.sort((a, b) => (b.se - 0.02 * Math.abs(lt - b.sw)) - (a.se - 0.02 * Math.abs(lt - a.sw)));
+      states = nxt.slice(0, beam);
+      if (!states.length) break;
+    }
+    finals.sort((a, b) => b.se - a.se);
+    const picked = [];
+    for (const f of finals) {
+      if (picked.some((p) => f.idx.filter((j) => p.idx.includes(j)).length * 2 > f.idx.length)) continue;
+      const legs = f.idx.map((j) => cands[j]);
+      const payout = Math.exp(f.sw), pHit = legs.reduce((a, l) => a * l.p, 1);
+      picked.push({ idx: f.idx, legs, payout, pHit, implied: 1 / payout, ev: pHit * payout - 1 });
+      if (picked.length >= k) break;
+    }
+    return picked;
+  }
+
+  $("#pb-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const out = $("#pb-out");
+    const target = parseTarget($("#pb-target").value);
+    if (!(target > 1.05) || target > 1000) { out.innerHTML = `<div class="empty">Enter a payout above 1.05x, like 2.7x or +170.</div>`; return; }
+    const maxLegs = +$("#pb-legs").value;
+    const v = $("#pb-venue").value;
+    const t0 = performance.now();
+    const ps = buildParlays(target, maxLegs, 2, 0.05, pbLeague === "all" ? null : [pbLeague], v === "all" ? null : [v]);
+    if (!ps.length) {
+      out.innerHTML = `<div class="empty">No combination of qualifying legs pays ${target.toFixed(2)}x (±5%) with up to ${maxLegs} legs.
+        Try more legs, a different payout, or both venues.</div>`;
+      return;
+    }
+    out.innerHTML = `<p class="muted small">Searched ${state.rows.length.toLocaleString()} markets in ${Math.round(performance.now() - t0)} ms.</p>` +
+      ps.map((p, i) => `<div class="parlay">
+        <h3>${i === 0 ? "Best" : `Option ${i + 1}`}: ${p.legs.length} legs, pays ${p.payout.toFixed(2)}x</h3>
+        <div class="sum"><span>Win chance <b>${(100 * p.pHit).toFixed(1)}%</b></span>
+          <span>Market implies <b>${(100 * p.implied).toFixed(1)}%</b></span>
+          <span>Expected value <b class="${p.ev > 0 ? "pos" : "neg"}">${p.ev > 0 ? "+" : ""}${(100 * p.ev).toFixed(1)}%</b> per $1</span>
+          <span>$10 pays <b>$${(10 * p.payout).toFixed(2)}</b></span></div>
+        <div class="table-wrap"><table class="mini"><thead><tr><th>Leg</th><th>Game</th><th class="num">Price</th><th class="num">Win chance</th><th></th></tr></thead><tbody>${
+          p.legs.map((l) => `<tr><td><b>${esc(l.r.player)}</b> ${esc(pickText(l.r))}</td>
+            <td>${l.r.league.toUpperCase()} ${dshort(l.r.date)} ${esc(l.r.game)}</td>
+            <td class="num">${l.r.side} ${cents(l.r.cost)}</td><td class="num">${pct(l.p)}</td>
+            <td><a href="${esc(l.r.url)}" target="_blank" rel="noopener">${venueName(l.r.venue)} ↗</a></td></tr>`).join("")}</tbody></table></div>
+      </div>`).join("");
+  });
 
   // ---------------------------------------------------------------- tooltips
   const tip = $("#tip");
