@@ -45,26 +45,28 @@ The site appears at `https://<your-username>.github.io/<repo-name>/` and then re
 
 ### Track record (Pick history and Parlay history tabs)
 
-Every update logs each new MONEY MAKERS pick, at the price shown when it first appeared. Once a
-day it also logs the Parlay builder's best parlay at 2x, 2.7x, 4x and 6x (Kalshi, up to 4 legs).
-Results are graded from ESPN box scores a few hours after each game:
+**Pick history:** every MONEY MAKERS pick is logged the first time it appears, at the price shown then.
 
-* A player who doesn't play voids the pick.
+**Parlay history:** shows only the parlays you mark with **Track this parlay** in the Parlay builder.
+Those are saved in your browser (localStorage), so they're per device, and clearing site data removes them.
+
+**Grading:** each update also records the final stat line for every player who had a market. These
+results are kept for 21 days and published in `data/history.json`:
+
+* MONEY MAKERS picks are graded from them on the server.
+* Your tracked parlays are graded from them in your browser.
+* A player who doesn't play voids the leg.
 * In a parlay, void legs drop out and the payout shrinks to the remaining legs.
-
-The record is a single `history.json` kept on a separate `history` branch, which the workflow
-updates. Delete that branch to reset the record. Locally, it lives at `site/data/history.json`.
 
 The tabs show:
 
-* the win–loss record
+* the record
 * the win rate next to what the model expected
-* profit at $10 per pick or parlay
-* ROI
-* win rates by payout
+* profit and ROI (for parlays, at the stake you entered)
+* win rate by payout range
 
-There's no free archive of past prop prices, so the record starts the day this went live. Give it
-a few weeks before reading much into it.
+**Storage:** the server-side record is a single `history.json` kept on a separate `history` branch,
+which the workflow updates. Delete that branch to reset it. Locally, it lives at `site/data/history.json`.
 
 ### Preview locally
 
@@ -166,12 +168,14 @@ at most one leg with a better option, so the three are real alternatives.
 The site's **Parlay builder** tab runs the same search in your browser. Inputs:
 
 * **Payout:** `2.7`, `2.7x` or American odds like `+170`.
-* **Legs:** minimum and maximum number of legs.
+* **Legs:** minimum and maximum number of legs, up to 12.
 * **League and venue.**
 * **Games window:** today, the next 3 days, or all.
 * **Minimum win chance per leg:** for safer parlays.
 * **Accuracy:** how close to the payout it must land (±2–10%).
 * **Stake:** shows your return and a quarter-Kelly suggested stake.
+
+A payout box beside the form shows the target as a multiplier, American odds, break-even chance and return on your stake. Each result shows its own payout box.
 
 Each leg shows the simulation, stat model, market and last-10 numbers behind it:
 
@@ -179,7 +183,7 @@ Each leg shows the simulation, stat model, market and last-10 numbers behind it:
 * ✕ swaps a leg out.
 
 The parlays rebuild around your choices. **Copy legs** puts the parlay on your clipboard for
-entering it on the venue.
+entering it on the venue. **Track this parlay** adds it to Parlay history.
 
 Payout assumes the parlay costs the product of the leg prices. Kalshi combo quotes can differ.
 Polymarket has no parlay product, so there you'd buy legs separately.

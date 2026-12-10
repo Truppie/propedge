@@ -98,6 +98,12 @@ class ParlayTests(unittest.TestCase):
         for p in picks.build_parlays(rows, 2.7, max_legs=4, dates=["2026-12-10"]):
             self.assertTrue(all(l["date"] == "2026-12-10" for l in p["legs"]))
 
+    def test_twelve_legs(self):
+        rows = [row(f"p{i}", p=0.90, p_stat=0.95, bid=0.78, ask=0.80) for i in range(16)]
+        ps = picks.build_parlays(rows, 1 / 0.8168 ** 12, max_legs=12, min_legs=12, tol=0.03)
+        self.assertTrue(ps)
+        self.assertEqual(len(ps[0]["legs"]), 12)
+
     def test_impossible_target(self):
         self.assertEqual(picks.build_parlays([row("a"), row("b")], 50.0, max_legs=2), [])
 

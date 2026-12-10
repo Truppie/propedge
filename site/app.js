@@ -492,20 +492,24 @@
     let states = [{ se: baseE, sw: baseW, idx: [], gs: lg, ps: lp }];
     const finals = [];
     if (locks.length >= o.minLegs && baseW >= lo && baseW <= hi) finals.push(states[0]);
+    const wMin = cands.length ? Math.min(...cands.map((c) => c.w)) : 0, wMax = cands.length ? Math.max(...cands.map((c) => c.w)) : 0;
     for (let depth = locks.length + 1; depth <= o.maxLegs; depth++) {
+      const need = Math.max(o.minLegs - depth, 0), room = o.maxLegs - depth;
+      const pace = depth < o.minLegs ? lt * depth / o.minLegs : lt;
       const nxt = [];
       for (const s of states) {
         const start = s.idx.length ? s.idx[s.idx.length - 1] + 1 : 0;
         for (let j = start; j < cands.length; j++) {
           const c = cands[j], w = s.sw + c.w;
           if (w > hi || s.gs.has(c.g) || s.ps.has(c.pl)) continue;
+          if (w + need * wMin > hi || w + room * wMax < lo) continue;   // can't land in the window any more
           const st = { se: s.se + c.e, sw: w, idx: [...s.idx, j], gs: new Set(s.gs).add(c.g), ps: new Set(s.ps).add(c.pl) };
           nxt.push(st);
           if (depth >= o.minLegs && w >= lo && w <= hi) finals.push(st);
         }
       }
-      nxt.sort((a, b) => (b.se - 0.02 * Math.abs(lt - b.sw)) - (a.se - 0.02 * Math.abs(lt - a.sw)));
-      states = nxt.slice(0, 2500);
+      nxt.sort((a, b) => (b.se - 0.02 * Math.abs(pace - b.sw)) - (a.se - 0.02 * Math.abs(pace - a.sw)));
+      states = nxt.slice(0, o.maxLegs <= 6 ? 2500 : 1000);
       if (!states.length) break;
     }
     finals.sort((a, b) => b.se - a.se);
@@ -545,43 +549,80 @@
     runBuilder();
   });
 
+  const americanX = (m) => (m >= 2 ? `+${Math.round((m - 1) * 100)}` : `${Math.round(-100 / (m - 1))}`);
+  const stakeVal = () => Math.max(1, +$("#pb-stake").value || 10);
+  const matchup = (r) => (r.team && r.opp ? `${r.team} vs ${r.opp}` : r.game);
+
+  function payoutBox(m, stake, label, extra = "") {
+    return `<div class="k">${label}</div><div class="big">${m.toFixed(2)}x</div>
+      <div class="row"><span>American odds</span><b>${americanX(m)}</b></div>
+      <div class="row"><span>Break-even chance</span><b>${(100 / m).toFixed(1)}%</b></div>
+      <div class="row"><span>$${stake.toFixed(0)} returns</span><b>$${(stake * m).toFixed(2)}</b></div>${extra}`;
+  }
+
+  function updateTargetBox() {
+    const box = $("#pb-payout"), m = parseTarget($("#pb-target").value);
+    const ok = m > 1.05 && m <= 1000;
+    box.classList.toggle("bad", !ok);
+    box.innerHTML = ok ? payoutBox(m, stakeVal(), "Target payout")
+      : `<div class="k">Target payout</div><div class="big">Enter a payout</div><div class="row"><span>like 2.7x or +170</span></div>`;
+  }
+  ["#pb-target", "#pb-stake"].forEach((id) => $(id).addEventListener("input", () => {
+    updateTargetBox();
+    if (pbResults.length) renderResults(pbResults, pbMeta);   // keep the stake maths on results in step
+  }));
+  updateTargetBox();
+
+  let pbMeta = {};
   function runBuilder() {
     renderLocks();
     const out = $("#pb-out");
     const target = parseTarget($("#pb-target").value);
-    if (!(target > 1.05) || target > 1000) { out.innerHTML = `<div class="empty">Enter a payout above 1.05x, like 2.7x or +170.</div>`; return; }
+    if (!(target > 1.05) || target > 1000) { out.innerHTML = `<div class="empty">Enter a payout above 1.05x, like 2.7x or +170.</div>`; pbResults = []; return; }
     const o = pbOptions();
-    const stake = Math.max(1, +$("#pb-stake").value || 10);
     const t0 = performance.now();
     const { parlays: ps, cands, tooBig } = buildParlays(target, o);
     const ms = Math.round(performance.now() - t0);
     if (!ps.length) {
+      pbResults = [];
       out.innerHTML = `<div class="empty">${tooBig ? `Your locked legs already pay more than ${target.toFixed(2)}x. Unlock one or raise the payout.`
-        : !cands ? `No legs match these filters${o.dates ? ` (no qualifying games ${o.dates.length === 1 ? "today" : "in that window"} — "today" follows US Eastern time)` : ""}. Loosen the per-leg win chance, the games window, the league or the venue.`
-        : `No combination of ${cands} qualifying legs pays ${target.toFixed(2)}x (±${Math.round(o.tol * 100)}%) with ${o.minLegs}–${o.maxLegs} legs.
-        Try more legs, a wider "within", a lower per-leg win chance, more games, or both venues.`}</div>`;
-      pbResults = []; return;
+        : !cands ? `No legs match these filters${o.dates ? ` (no qualifying games ${o.dates.length === 1 ? "today" : "in that window"}; "today" follows US Eastern time)` : ""}. Loosen the per-leg win chance, games, league or venue.`
+        : `No ${o.minLegs === o.maxLegs ? o.minLegs : `${o.minLegs}–${o.maxLegs}`}-leg parlay from the ${cands} qualifying legs pays ${target.toFixed(2)}x (±${Math.round(o.tol * 100)}%).
+          ${o.minLegs >= 8 ? "Many legs need a big payout: every leg adds at least ~1.1x. " : ""}Try a different payout or leg count, a looser accuracy, or both venues.`}</div>`;
+      return;
     }
-    pbResults = ps;
-    out.innerHTML = `<p class="muted small">Chose from ${cands} qualifying legs in ${ms} ms. Legs whose games have started are skipped.</p>` +
-      ps.map((p, i) => `<div class="parlay">
-        <h3>${i === 0 ? "Best" : `Option ${i + 1}`}: ${p.legs.length} legs, pays ${p.payout.toFixed(2)}x</h3>
-        <div class="sum"><span>Win chance <b>${(100 * p.pHit).toFixed(1)}%</b></span>
-          <span>Market implies <b>${(100 * p.implied).toFixed(1)}%</b></span>
-          <span>Expected value <b class="${p.ev > 0 ? "pos" : "neg"}">${p.ev > 0 ? "+" : ""}${(100 * p.ev).toFixed(1)}%</b></span>
-          <span>¼ Kelly <b>${(100 * p.kelly / 4).toFixed(1)}%</b> of bankroll</span></div>
-        <div class="stake">$${stake.toFixed(0)} stake returns <b>$${(stake * p.payout).toFixed(2)}</b> (profit <b>$${(stake * (p.payout - 1)).toFixed(2)}</b>) if all ${p.legs.length} legs hit.</div>
-        <div class="table-wrap"><table class="mini"><thead><tr><th>Leg</th><th>Game</th><th class="num">Price</th><th class="num">Win chance</th><th></th></tr></thead><tbody>${
-          p.legs.map((l) => { const locked = pbLocked.has(l.id); const r = l.r;
-            return `<tr class="${locked ? "locked" : ""}"><td><b>${esc(r.player)}</b> ${esc(pickText(r))}
-              <div class="legwhy">sim ${pct(sideProb(r))} · stat model ${pct(sideProb(r, "p_stat_model"))} · market ${pct(sideMid(r))} · last 10 ${pct(r.side === "YES" ? r.hit_l10 : 1 - r.hit_l10)}</div></td>
-            <td>${r.league.toUpperCase()} ${dshort(r.date)} ${esc(r.game)}</td>
-            <td class="num">${r.side} ${cents(r.cost)}</td><td class="num">${pct(l.p)}</td>
-            <td style="white-space:nowrap"><button type="button" class="legbtn ${locked ? "on" : ""}" data-lock="${i}|${esc(l.id)}" title="${locked ? "Unlock" : "Keep this leg in every parlay"}">📌</button>
-              <button type="button" class="legbtn" data-ex="${i}|${esc(l.id)}" title="Swap this leg out">✕</button>
-              <a href="${esc(r.url)}" target="_blank" rel="noopener">${venueName(r.venue)} ↗</a></td></tr>`; }).join("")}</tbody></table></div>
-        <div class="acts"><button type="button" class="legbtn" data-copy="${i}">Copy legs</button></div>
-      </div>`).join("");
+    pbResults = ps; pbMeta = { cands, ms };
+    renderResults(ps, pbMeta);
+  }
+
+  function renderResults(ps, meta) {
+    const stake = stakeVal();
+    $("#pb-out").innerHTML = `<p class="muted small">Picked from ${meta.cands} qualifying legs in ${meta.ms} ms; games already under way are skipped.</p>` +
+      ps.map((p, i) => `<article class="parlay">
+        <div class="p-head">
+          <div class="p-title"><div class="p-rank">${i === 0 ? "Best parlay" : `Option ${i + 1}`}</div>
+            <h3>${p.legs.length} legs</h3>
+            <div class="p-stats"><span><b>${(100 * p.pHit).toFixed(1)}%</b> win chance</span>
+              <span><b>${(100 * p.implied).toFixed(1)}%</b> market</span>
+              <span class="${p.ev > 0 ? "pos" : ""}"><b>${p.ev > 0 ? "+" : ""}${(100 * p.ev).toFixed(1)}%</b> expected value</span>
+              <span><b>${(100 * p.kelly / 4).toFixed(1)}%</b> ¼ Kelly stake</span></div>
+          </div>
+          <div class="payout-box mini"><div class="k">Payout</div><div class="big">${p.payout.toFixed(2)}x</div>
+            <div class="line"><b>${americanX(p.payout)}</b> · $${stake.toFixed(0)} returns <b>$${(stake * p.payout).toFixed(2)}</b></div></div>
+        </div>
+        ${p.legs.length > 6 ? `<p class="p-warn">Long parlay: each leg's model error multiplies, so treat the win chance as rough.</p>` : ""}
+        <ol class="legs">${p.legs.map((l) => { const r = l.r, locked = pbLocked.has(l.id);
+          return `<li class="leg ${locked ? "locked" : ""}">
+            <div><div class="leg-name"><b>${esc(r.player)}</b> <span class="side">${r.side === "YES" ? "Over" : "Under"} ${fmtN(r.line)}</span> ${esc(label(r.league, r.stat))}</div>
+              <div class="leg-meta">${r.league.toUpperCase()} · ${dshort(r.date)} · ${esc(matchup(r))} · ${venueName(r.venue)} ${r.side} ${cents(r.cost)}
+                · sim ${pct(sideProb(r))}, stat ${pct(sideProb(r, "p_stat_model"))}, market ${pct(sideMid(r))}, last 10 ${pct(r.side === "YES" ? r.hit_l10 : 1 - r.hit_l10)}</div></div>
+            <div class="leg-win"><b>${pct(l.p)}</b><span>to win</span></div>
+            <div class="leg-acts"><button type="button" class="legbtn ${locked ? "on" : ""}" data-lock="${i}|${esc(l.id)}" title="${locked ? "Unlock" : "Keep this leg"}" aria-label="${locked ? "Unlock" : "Keep"} ${esc(r.player)}">📌</button>
+              <button type="button" class="legbtn" data-ex="${i}|${esc(l.id)}" title="Swap this leg out" aria-label="Swap out ${esc(r.player)}">✕</button>
+              <a href="${esc(r.url)}" target="_blank" rel="noopener" title="Open on ${venueName(r.venue)}">↗</a></div>
+          </li>`; }).join("")}</ol>
+        <div class="p-foot">${trackBtn(p, i)}<button type="button" class="legbtn" data-copy="${i}">Copy legs</button></div>
+      </article>`).join("");
   }
 
   $("#pb-form").addEventListener("submit", (e) => { e.preventDefault(); runBuilder(); });
@@ -590,6 +631,12 @@
     const find = (v) => { const [i, id] = v.split(/\|(.*)/s); return pbResults[+i]?.legs.find((l) => l.id === id); };
     if (t.dataset.lock) { const l = find(t.dataset.lock); if (l) { pbLocked.has(l.id) ? pbLocked.delete(l.id) : pbLocked.set(l.id, l.r); pbExcluded.delete(l.id); runBuilder(); } }
     if (t.dataset.ex) { const l = find(t.dataset.ex); if (l) { pbExcluded.set(l.id, l.r); pbLocked.delete(l.id); runBuilder(); } }
+    if (t.dataset.track) {
+      const p = pbResults[+t.dataset.track];
+      if (isTracked(p)) untrack(parlayId(p.legs.map((l) => l.r))); else track(p, stakeVal());
+      renderResults(pbResults, pbMeta);
+      return;
+    }
     if (t.dataset.copy) {
       const p = pbResults[+t.dataset.copy];
       const text = p.legs.map((l) => `${l.r.player} ${pickText(l.r)} (${l.r.side} @ ${Math.round(l.r.cost * 100)}¢, ${venueName(l.r.venue)})`).join("\n")
@@ -597,6 +644,108 @@
       navigator.clipboard?.writeText(text).then(() => { t.textContent = "Copied ✓"; setTimeout(() => (t.textContent = "Copy legs"), 1500); },
         () => { t.textContent = "Copy failed"; });
     }
+  });
+
+  // ---------------------------------------------------------------- tracked parlays (saved in this browser)
+  const TRACK_KEY = "propedge-tracked-parlays-v1";
+  const loadTracked = () => { try { return JSON.parse(localStorage.getItem(TRACK_KEY)) || []; } catch { return []; } };
+  const saveTracked = (arr) => localStorage.setItem(TRACK_KEY, JSON.stringify(arr));
+  const parlayId = (rows) => rows.map(legId).sort().join("~");
+  const isTracked = (p) => loadTracked().some((t) => t.id === parlayId(p.legs.map((l) => l.r)));
+  function trackBtn(p, i) {
+    const on = isTracked(p);
+    return `<button type="button" class="btn track ${on ? "on" : ""}" data-track="${i}">${on ? "Tracking ✓" : "Track this parlay"}</button>
+      ${on ? `<span class="note">Saved. Results show on <a href="#parlays" data-goto="parlays">Parlay history</a> after the games.</span>` : ""}`;
+  }
+  function track(p, stake) {
+    const arr = loadTracked();
+    arr.push({
+      id: parlayId(p.legs.map((l) => l.r)), tracked_at: new Date().toISOString(), stake,
+      payout: p.payout, p_hit: p.pHit, implied: p.implied, status: "pending", payout_settled: null,
+      legs: p.legs.map((l) => ({ league: l.r.league, player: l.r.player, player_id: l.r.player_id, stat: l.r.stat,
+        line: l.r.line, side: l.r.side, venue: l.r.venue, cost: l.r.cost, p_adj: l.p, date: l.r.date,
+        start_time: l.r.start_time, game: l.r.game, team: l.r.team, opp: l.r.opp, url: l.r.url, status: "pending", actual: null })),
+    });
+    saveTracked(arr);
+  }
+  const untrack = (id) => saveTracked(loadTracked().filter((t) => t.id !== id));
+  document.addEventListener("click", (e) => { const a = e.target.closest("[data-goto]"); if (a) { e.preventDefault(); showTab(a.dataset.goto); } });
+
+  // Grade tracked parlays against the published results archive (mirrors propedge/history.py rules).
+  function gradeTracked(results) {
+    const arr = loadTracked();
+    let changed = false;
+    for (const p of arr) {
+      if (p.status !== "pending") continue;
+      for (const l of p.legs) {
+        if (l.status !== "pending") continue;
+        const e = results?.[`${l.league}|${l.player_id}|${l.date}`];
+        if (!e || e.status === "pending") continue;
+        if (e.status === "void" || !(l.stat in (e.s || {}))) l.status = "void";
+        else { l.actual = e.s[l.stat]; l.status = (l.actual > l.line) === (l.side === "YES") ? "win" : "loss"; }
+        changed = true;
+      }
+      const st = p.legs.map((l) => l.status);
+      if (st.includes("loss")) p.status = "loss";
+      else if (st.includes("pending")) continue;
+      else if (st.every((x) => x === "void")) p.status = "void";
+      else { p.status = "win"; p.payout_settled = p.legs.filter((l) => l.status === "win").reduce((a, l) => a / l.cost, 1); }
+      p.graded_at = new Date().toISOString(); changed = true;
+    }
+    if (changed) saveTracked(arr);
+    return arr;
+  }
+
+  const parlayProfit = (p) => (p.status === "win" ? p.stake * (p.payout_settled - 1) : p.status === "loss" ? -p.stake : p.status === "void" ? 0 : null);
+  const BUCKETS = [[1, 2, "Under 2x"], [2, 3, "2x–3x"], [3, 5, "3x–5x"], [5, 10, "5x–10x"], [10, 25, "10x–25x"], [25, Infinity, "25x and up"]];
+  function trackedSummary(list) {
+    const done = list.filter((p) => p.status === "win" || p.status === "loss");
+    const wins = done.filter((p) => p.status === "win").length;
+    const staked = done.reduce((a, p) => a + p.stake, 0), profit = done.reduce((a, p) => a + parlayProfit(p), 0);
+    return { n: list.length, graded: done.length, wins, losses: done.length - wins,
+      voids: list.filter((p) => p.status === "void").length, pending: list.filter((p) => p.status === "pending").length,
+      win_rate: done.length ? wins / done.length : null,
+      expected_win_rate: done.length ? done.reduce((a, p) => a + p.p_hit, 0) / done.length : null,
+      implied: done.length ? done.reduce((a, p) => a + p.implied, 0) / done.length : null,
+      profit, roi: staked ? profit / staked : null };
+  }
+
+  function renderTracked(results) {
+    const list = gradeTracked(results).slice().sort((a, b) => b.tracked_at.localeCompare(a.tracked_at));
+    const s = trackedSummary(list);
+    const has = list.length > 0;
+    ["#pr-targets-h", "#pr-targets-wrap", "#pr-list-h"].forEach((id) => ($(id).hidden = !has));
+    if (!has) {
+      $("#pr-tiles").innerHTML = `<div class="empty">No tracked parlays yet. Build one in the <a href="#parlay" data-goto="parlay">Parlay builder</a> and press <b>Track this parlay</b>.</div>`;
+      $("#pr-targets").innerHTML = ""; $("#pr-list").innerHTML = ""; return;
+    }
+    $("#pr-tiles").innerHTML = [
+      tile("Record", `${s.wins}–${s.losses}${s.voids ? ` <span class="muted">(${s.voids} void)</span>` : ""}`, `${s.pending} pending · ${s.n} tracked`),
+      tile("Win rate", s.win_rate == null ? "–" : pct(s.win_rate), s.expected_win_rate == null ? "after the first results" : `model expected ${pct(s.expected_win_rate)} · market ${pct(s.implied)}`),
+      tile("Profit", `<span class="${s.profit > 0 ? "pos" : s.profit < 0 ? "neg" : ""}">${money(s.graded ? s.profit : null)}</span>`, s.graded ? `at your stakes, ${s.graded} graded` : "nothing graded yet"),
+      tile("ROI", s.roi == null ? "–" : `<span class="${s.roi > 0 ? "pos" : "neg"}">${s.roi > 0 ? "+" : ""}${(100 * s.roi).toFixed(1)}%</span>`, "profit ÷ amount staked"),
+    ].join("");
+    const rows = BUCKETS.map(([lo, hi, name]) => [name, trackedSummary(list.filter((p) => p.payout >= lo && p.payout < hi))]).filter(([, b]) => b.n);
+    $("#pr-targets").innerHTML = `<thead><tr><th>Payout</th><th class="num">Tracked</th><th class="num">Record</th><th class="num">Win rate</th><th class="num">Model expected</th><th class="num">Market implied</th><th class="num">Profit</th><th class="num">ROI</th></tr></thead><tbody>${
+      rows.map(([name, b]) => `<tr><td><b>${name}</b></td><td class="num">${b.n}</td><td class="num">${b.wins}–${b.losses}${b.pending ? ` <span class="muted">(${b.pending} pending)</span>` : ""}</td>
+        <td class="num">${b.win_rate == null ? "–" : pct(b.win_rate)}</td><td class="num">${b.expected_win_rate == null ? "–" : pct(b.expected_win_rate)}</td>
+        <td class="num">${b.implied == null ? "–" : pct(b.implied)}</td>
+        <td class="num ${b.profit > 0 ? "pos" : b.profit < 0 ? "neg" : ""}">${b.graded ? money(b.profit) : "–"}</td><td class="num">${b.roi == null ? "–" : `${b.roi > 0 ? "+" : ""}${(100 * b.roi).toFixed(1)}%`}</td></tr>`).join("")}</tbody>`;
+    $("#pr-list").innerHTML = list.map((p) => {
+      const prof = parlayProfit(p);
+      const tracked = new Date(p.tracked_at).toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
+      return `<details class="prl"><summary>${stBadge(p.status)} <span>Tracked ${tracked}</span> <span><b>${(p.payout_settled || p.payout).toFixed(2)}x</b> · ${p.legs.length} legs · $${p.stake} stake</span>
+        <span class="muted">win chance ${pct(p.p_hit)}</span> <span class="${prof > 0 ? "pos" : prof < 0 ? "neg" : ""}">${money(prof)}</span>
+        <button type="button" class="legbtn rm" data-untrack="${esc(p.id)}" title="Stop tracking">Remove</button></summary>
+        <div class="table-wrap"><table class="mini"><thead><tr><th>Leg</th><th>Game</th><th class="num">Price</th><th class="num">Result</th><th>Status</th></tr></thead><tbody>${
+          p.legs.map((l) => `<tr><td>${legText(l)}</td><td>${l.league.toUpperCase()} ${dshort(l.date)} ${esc(l.team && l.opp ? `${l.team} vs ${l.opp}` : l.game || "")}</td><td class="num">${l.side} ${cents(l.cost)}</td>
+            <td class="num">${l.actual == null ? "–" : fmtN(l.actual)}</td><td>${stBadge(l.status)}</td></tr>`).join("")}</tbody></table></div></details>`;
+    }).join("");
+  }
+  $("#pr-list").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-untrack]"); if (!b) return;
+    e.preventDefault();
+    if (confirm("Stop tracking this parlay? It will be removed from your history.")) { untrack(b.dataset.untrack); renderTracked(state.results); }
   });
 
   // ---------------------------------------------------------------- history tabs
@@ -636,26 +785,6 @@
     $("#ph-chart-wrap").hidden = graded.length < 2;
     if (graded.length >= 2) { W = Math.max(300, Math.min(1200, Math.round($("#ph-chart").clientWidth || 640))); $("#ph-chart").innerHTML = profitChart(graded, stake); bindTips(); }
 
-    // ---- parlays
-    const pr = h.summary.parlays;
-    $("#pr-tiles").innerHTML = sumTiles(pr, "parlays") || `<div class="empty">No parlays logged yet. The first ones are logged on the next update.</div>`;
-    const bt = h.summary.parlays_by_target || {};
-    const keys = Object.keys(bt).sort((a, b) => +a - +b);
-    $("#pr-targets").innerHTML = keys.length ? `<thead><tr><th>Payout</th><th class="num">Logged</th><th class="num">Record</th><th class="num">Win rate</th><th class="num">Model expected</th><th class="num">Market implied</th><th class="num">Profit ($10)</th><th class="num">ROI</th></tr></thead><tbody>${
-      keys.map((k) => { const s = bt[k];
-        return `<tr><td><b>${(+k).toFixed(1)}x</b></td><td class="num">${s.n}</td><td class="num">${s.wins}–${s.losses}${s.pending ? ` <span class="muted">(${s.pending} pending)</span>` : ""}</td>
-          <td class="num">${s.win_rate == null ? "–" : pct(s.win_rate)}</td><td class="num">${s.expected_win_rate == null ? "–" : pct(s.expected_win_rate)}</td>
-          <td class="num">${pct(1 / +k)}</td>
-          <td class="num ${s.profit > 0 ? "pos" : s.profit < 0 ? "neg" : ""}">${money(s.profit)}</td><td class="num">${s.roi == null ? "–" : `${s.roi > 0 ? "+" : ""}${(100 * s.roi).toFixed(1)}%`}</td></tr>`; }).join("")}</tbody>` : "";
-    const parl = h.parlays.slice().sort((a, b) => b.day.localeCompare(a.day) || a.target - b.target);
-    $("#pr-list").innerHTML = parl.map((p) => {
-      const prof = p.status === "win" ? stake * (p.payout_settled - 1) : p.status === "loss" ? -stake : p.status === "void" ? 0 : null;
-      return `<details class="prl"><summary>${stBadge(p.status)} <b>${dshort(p.day)}</b> <span>${(+p.target).toFixed(1)}x target · pays <b>${(p.payout_settled || p.payout).toFixed(2)}x</b></span>
-        <span class="muted">${p.legs.length} legs · win chance ${pct(p.p_hit)}</span> <span class="${prof > 0 ? "pos" : prof < 0 ? "neg" : ""}">${money(prof)}</span></summary>
-        <div class="table-wrap"><table class="mini"><thead><tr><th>Leg</th><th>Game</th><th class="num">Price</th><th class="num">Result</th><th>Status</th></tr></thead><tbody>${
-          p.legs.map((l) => `<tr><td>${legText(l)}</td><td>${l.league.toUpperCase()} ${dshort(l.date)} ${esc(l.game || "")}</td><td class="num">${l.side} ${cents(l.cost)}</td>
-            <td class="num">${l.actual == null ? "–" : fmtN(l.actual)}</td><td>${stBadge(l.status)}</td></tr>`).join("")}</tbody></table></div></details>`;
-    }).join("");
   }
 
   function profitChart(graded, stake) {
@@ -685,10 +814,13 @@
 
   let historyLoaded = false;
   function loadHistory() {
+    renderTracked(state.results);   // show tracked parlays right away; grade once results arrive
     if (historyLoaded) return; historyLoaded = true;
     fetch("data/history.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((h) => {
-      if (!h) { $("#ph-tiles").innerHTML = $("#pr-tiles").innerHTML = `<div class="empty">No history yet. It starts with the next update.</div>`; return; }
+      if (!h) { $("#ph-tiles").innerHTML = `<div class="empty">No history yet. It starts with the next update.</div>`; return; }
+      state.results = h.results || {};
       renderHistory(h);
+      renderTracked(state.results);
     }).catch(() => { historyLoaded = false; });
   }
 

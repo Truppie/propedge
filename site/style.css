@@ -221,3 +221,78 @@ table { border-collapse: collapse; width: 100%; }
 .parlay .acts { display: flex; gap: 8px; margin-top: 8px; }
 .legwhy { color: var(--text-secondary); font-size: 12px; }
 tr.locked td { background: var(--surface-2); }
+
+/* ---- Parlay builder v3: form card, payout box, leg list ---- */
+.notice { padding: 8px 12px; font-size: 13px; }
+.pb-card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.pb-main { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+.pb-fields { flex: 1 1 420px; display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; align-content: flex-start; padding-top: 4px; }
+.pb-filters { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; margin-top: 14px; padding-top: 14px;
+  border-top: 1px solid var(--grid); }
+.f { display: flex; flex-direction: column; gap: 4px; }
+.f > span:first-child { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.f input, .f select { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--axis);
+  border-radius: 8px; padding: 7px 10px; height: 38px; }
+.f input:focus, .f select:focus, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.f-target input { width: 120px; font-size: 18px; font-weight: 600; }
+.money { position: relative; display: inline-flex; }
+.money i { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--text-secondary); }
+.money input { width: 96px; padding-left: 22px; }
+.range { display: inline-flex; align-items: center; gap: 6px; }
+.range em { font-style: normal; color: var(--text-secondary); font-size: 13px; }
+.btn.big { height: 38px; padding: 0 18px; }
+
+.payout-box { flex: 0 0 230px; background: var(--surface-2); border-radius: 10px; padding: 12px 14px; display: flex;
+  flex-direction: column; gap: 4px; }
+.payout-box .k { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.payout-box .big { font-size: 32px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.payout-box .row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--text-secondary); }
+.payout-box .row b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.payout-box.bad .big { color: var(--neg); font-size: 18px; }
+
+.parlay { padding: 0; overflow: hidden; }
+.p-head { display: flex; gap: 16px; justify-content: space-between; align-items: stretch; padding: 14px 14px 10px; flex-wrap: wrap; }
+.p-title { flex: 1 1 300px; }
+.p-rank { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-secondary); text-transform: uppercase; }
+.p-title h3 { margin: 2px 0 8px; font-size: 18px; }
+.p-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.p-stats span { background: var(--surface-2); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--text-secondary); }
+.p-stats b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.p-stats .pos b { color: var(--pos); }
+.p-head .payout-box { flex: 0 0 210px; }
+.p-warn { margin: 0 14px 8px; font-size: 12px; color: var(--text-secondary); }
+.legs { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--grid); counter-reset: leg; }
+.leg { display: grid; grid-template-columns: 26px 1fr auto auto; gap: 4px 12px; align-items: center; padding: 10px 14px;
+  border-bottom: 1px solid var(--grid); counter-increment: leg; }
+.leg::before { content: counter(leg); width: 22px; height: 22px; border-radius: 50%; background: var(--surface-2);
+  color: var(--text-secondary); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
+.leg.locked { background: var(--surface-2); }
+.leg.locked::before { content: "📌"; background: none; }
+.leg-name b { font-weight: 600; }
+.leg-name .side { font-weight: 600; }
+.leg-meta { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+.leg-win { text-align: right; font-variant-numeric: tabular-nums; }
+.leg-win b { display: block; font-size: 16px; }
+.leg-win span { font-size: 11px; color: var(--text-secondary); }
+.leg-acts { display: flex; gap: 6px; align-items: center; }
+.leg-acts a { font-size: 13px; }
+.p-foot { display: flex; gap: 12px; align-items: center; padding: 10px 14px; flex-wrap: wrap; color: var(--text-secondary); font-size: 13px; }
+.fine { margin-top: 14px; color: var(--text-secondary); font-size: 13px; }
+.fine summary { cursor: pointer; }
+
+@media (max-width: 640px) {
+  .payout-box, .p-head .payout-box { flex: 1 1 100%; }
+  .leg { grid-template-columns: 22px 1fr auto; }
+  .leg-acts { grid-column: 2 / -1; }
+  .pb-fields .btn.big { width: 100%; }
+}
+
+/* compact payout box on result cards */
+.payout-box.mini { flex: 0 0 auto; min-width: 190px; padding: 10px 14px; }
+.payout-box.mini .big { font-size: 28px; }
+.payout-box.mini .line { font-size: 13px; color: var(--text-secondary); }
+.payout-box.mini .line b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.btn.track { font-weight: 600; }
+.btn.track.on { background: var(--surface-2); }
+.p-foot .note { font-size: 12px; }
+.prl .rm { margin-left: auto; }

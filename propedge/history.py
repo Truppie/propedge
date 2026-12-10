@@ -1,30 +1,32 @@
-"""Track record: log MONEY MAKERS picks and builder parlays, then grade them from ESPN box scores.
+"""Track record: MONEY MAKERS picks, plus a results archive that grades tracked parlays.
 
 The history is one JSON file. On GitHub it lives on the `history` branch (see the workflow);
-locally it is site/data/history.json. Nothing is ever re-priced: each entry keeps the price
-and win chance it had when it was first shown.
+locally it is site/data/history.json. It holds:
+
+  picks    every MONEY MAKERS pick, logged the first time it appears, at the price shown then.
+  results  final stat lines for every player who had a market, keyed "league|player_id|date"
+           and kept RESULTS_DAYS days. The site grades the parlays you mark with "Track this
+           parlay" in your own browser against these (tracked parlays live in your browser,
+           not here), and picks are graded from them too.
 
 Grading rules
-  * A leg wins when the player's stat in that game is on the picked side of the line.
-  * Graded once the game is in the player's ESPN game log and at least 4 hours after the start.
+  * A game is looked up once it is at least 4 hours past its start.
   * No game for the player 48 hours after the start (didn't play, postponed): void.
-  * Parlays: any losing leg loses it; void legs drop out and the payout shrinks to the
-    remaining legs (the usual sportsbook rule); all legs void -> void.
+  * A leg wins when the player's stat is on the picked side of the line.
+  * Parlays (graded in the browser): any losing leg loses it; void legs drop out and the
+    payout shrinks to the remaining legs (the usual sportsbook rule); all legs void -> void.
 """
 from __future__ import annotations
 
 import json
-import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from . import stats
 
-PARLAY_TARGETS = [2.0, 2.7, 4.0, 6.0]   # logged once per day each, using the builder's defaults
-PARLAY_MAX_LEGS = 4
-PARLAY_VENUES = ["kalshi"]
-PARLAY_TOL = 0.03                       # the builder's default "within ±3%"
-STAKE = 10.0                            # $ per pick / parlay in the P&L figures
+STAKE = 10.0          # $ per pick in the P&L figures
+RESULTS_DAYS = 21     # how long finished stat lines are kept for grading tracked parlays
 
 
 def _now() -> datetime:
@@ -36,147 +38,141 @@ def _us_day(dt: datetime) -> str:
 
 
 def load(path: str | None) -> dict:
+    h = None
     if path and os.path.exists(path):
         try:
             with open(path) as f:
                 h = json.load(f)
-            if isinstance(h, dict):
-                h.setdefault("picks", [])
-                h.setdefault("parlays", [])
-                h.setdefault("started", h.get("started") or _now().isoformat(timespec="seconds"))
-                return h
         except (OSError, ValueError):
+            h = None
+    if not isinstance(h, dict):
+        h = {"version": 2, "started": _now().isoformat(timespec="seconds")}
+    h.setdefault("started", _now().isoformat(timespec="seconds"))
+    h.setdefault("picks", [])
+    h.setdefault("results", {})
+    h.pop("parlays", None)     # v1 auto-logged parlays; parlays are now tracked by the user
+    h.pop("summary", None)
+    h["version"] = 2
+    return h
+
+
+def result_key(league: str, player_id, date: str) -> str:
+    return f"{league}|{player_id}|{date}"
+
+
+def _start(start_time: str | None, date: str) -> datetime:
+    if start_time:
+        try:
+            return datetime.fromisoformat(start_time)
+        except ValueError:
             pass
-    return {"version": 1, "started": _now().isoformat(timespec="seconds"), "picks": [], "parlays": []}
-
-
-def _leg(r: dict) -> dict:
-    return {
-        "league": r["league"], "player": r["player"], "player_id": r.get("player_id"), "stat": r["stat"],
-        "line": r["line"], "side": r["side"], "venue": r["venue"], "cost": round(r["cost"], 4),
-        "p_adj": round(r["p_adj"], 4) if r.get("p_adj") is not None else None,
-        "p_mkt": round(r["p_mkt"], 4) if r.get("p_mkt") is not None else None,
-        "date": r.get("date"), "start_time": r.get("start_time"), "game": r.get("game"), "url": r.get("url"),
-        "status": "pending", "actual": None,
-    }
+    # Fall back to 8pm US Eastern on the game date.
+    return datetime.fromisoformat(date).replace(tzinfo=timezone.utc) + timedelta(hours=25)
 
 
 def _pick_id(r: dict) -> str:
     return "|".join(str(r.get(k)) for k in ("league", "player_id", "stat", "line", "side", "date", "venue"))
 
 
-def log_new(h: dict, money_makers: list[dict], rows: list[dict], now: datetime | None = None) -> tuple[int, int]:
-    """Add MONEY MAKERS not seen before, and today's builder parlays. Returns (new picks, new parlays)."""
-    from .picks import adj_prob, build_parlays, side_mid
-
-    now = now or _now()
-    stamp = now.isoformat(timespec="seconds")
+def log_picks(h: dict, money_makers: list[dict], now: datetime | None = None) -> int:
+    """Add MONEY MAKERS not seen before. Returns how many were added."""
+    stamp = (now or _now()).isoformat(timespec="seconds")
     seen = {p["id"] for p in h["picks"]}
-    new_picks = 0
+    added = 0
     for r in money_makers:
         pid = _pick_id(r)
         if pid in seen:
             continue
-        h["picks"].append({"id": pid, "logged_at": stamp, **_leg(r)})
-        seen.add(pid)
-        new_picks += 1
-
-    day = _us_day(now)
-    have = {(p["day"], p["target"]) for p in h["parlays"]}
-    new_parlays = 0
-    for t in PARLAY_TARGETS:
-        if (day, t) in have:
-            continue
-        ps = build_parlays(rows, t, max_legs=PARLAY_MAX_LEGS, venues=PARLAY_VENUES, tol=PARLAY_TOL, k=1)
-        if not ps:
-            continue
-        p = ps[0]
-        legs = []
-        for l in p["legs"]:
-            leg = _leg({**l, "p_adj": adj_prob(l), "p_mkt": side_mid(l)})
-            legs.append(leg)
-        h["parlays"].append({
-            "id": f"{day}|{t}", "day": day, "target": t, "logged_at": stamp,
-            "payout": round(p["payout"], 4), "p_hit": round(p["p_hit"], 4), "implied": round(p["implied"], 4),
-            "legs": legs, "status": "pending", "payout_settled": None,
+        h["picks"].append({
+            "id": pid, "logged_at": stamp, "league": r["league"], "player": r["player"],
+            "player_id": r.get("player_id"), "stat": r["stat"], "line": r["line"], "side": r["side"],
+            "venue": r["venue"], "cost": round(r["cost"], 4),
+            "p_adj": round(r["p_adj"], 4) if r.get("p_adj") is not None else None,
+            "p_mkt": round(r["p_mkt"], 4) if r.get("p_mkt") is not None else None,
+            "date": r.get("date"), "start_time": r.get("start_time"), "game": r.get("game"),
+            "url": r.get("url"), "status": "pending", "actual": None,
         })
-        new_parlays += 1
-    return new_picks, new_parlays
+        seen.add(pid)
+        added += 1
+    return added
 
 
-# --------------------------------------------------------------------- grading
-
-def _start(leg: dict) -> datetime:
-    if leg.get("start_time"):
-        try:
-            return datetime.fromisoformat(leg["start_time"])
-        except ValueError:
-            pass
-    # Fall back to 8pm US Eastern on the game date.
-    d = datetime.fromisoformat(leg["date"]).replace(tzinfo=timezone.utc)
-    return d + timedelta(hours=25)
-
-
-def _grade_leg(leg: dict, logs: dict, now: datetime) -> None:
-    if leg["status"] != "pending":
-        return
-    start = _start(leg)
-    if now < start + timedelta(hours=4):
-        return
-    games = logs.get((leg["league"], leg["player_id"]))
-    if games is None:
-        return  # couldn't fetch this run; try again next time
-    game = next((g for g in games if _us_day(g.date) == leg["date"]), None)
-    if game is None or leg["stat"] not in game.stats:
-        if now > start + timedelta(hours=48):
-            leg["status"] = "void"
-        return
-    v = game.stats[leg["stat"]]
-    leg["actual"] = v
-    over = v > leg["line"]
-    leg["status"] = "win" if over == (leg["side"] == "YES") else "loss"
-    leg["graded_at"] = now.isoformat(timespec="seconds")
+def watch_results(h: dict, rows: list[dict]) -> int:
+    """Make sure every player-game on the board gets its final stat line recorded later."""
+    res = h["results"]
+    added = 0
+    for r in rows:
+        if not r.get("player_id") or not r.get("date"):
+            continue
+        k = result_key(r["league"], r["player_id"], r["date"])
+        e = res.get(k)
+        if e is None:
+            e = res[k] = {"start": r.get("start_time"), "want": [], "status": "pending"}
+            added += 1
+        if r["stat"] not in e["want"]:
+            e["want"].append(r["stat"])
+            if e["status"] == "final":
+                e["status"] = "pending"   # a new stat to fill in for an already-finished game
+    return added
 
 
-def grade(h: dict, now: datetime | None = None, fetch=None) -> int:
-    """Grade pending picks and parlay legs. Returns how many items changed status."""
+def grade(h: dict, now: datetime | None = None, fetch=None, workers: int = 8) -> int:
+    """Fill in finished games, then grade pending picks from them. Returns items newly settled."""
     now = now or _now()
-    pending = [p for p in h["picks"] if p["status"] == "pending"]
-    pending += [l for p in h["parlays"] if p["status"] == "pending" for l in p["legs"] if l["status"] == "pending"]
-    if not pending:
-        return 0
+    res = h["results"]
+    due = [k for k, e in res.items()
+           if e["status"] == "pending" and now >= _start(e.get("start"), k.split("|")[2]) + timedelta(hours=4)]
     fetch = fetch or (lambda lg, pid: stats.game_log(pid, lg, ttl=1800))
-    logs = {}
-    for lg, pid in {(l["league"], l["player_id"]) for l in pending if now >= _start(l) + timedelta(hours=4)}:
-        try:
-            logs[(lg, pid)] = fetch(lg, pid)
-        except Exception:  # noqa: BLE001 - one bad fetch shouldn't stop grading
-            pass
 
-    changed = 0
+    def get(key_pair):
+        lg, pid = key_pair
+        try:
+            return key_pair, fetch(lg, pid)
+        except Exception:  # noqa: BLE001 - one bad fetch shouldn't stop grading; retried next run
+            return key_pair, None
+
+    logs = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for kp, games in ex.map(get, sorted({tuple(k.split("|")[:2]) for k in due})):
+            logs[kp] = games
+
+    settled = 0
+    for k in due:
+        lg, pid, date = k.split("|")
+        e = res[k]
+        games = logs.get((lg, pid))
+        if games is None:
+            continue
+        game = next((g for g in games if _us_day(g.date) == date), None)
+        if game is None:
+            if now > _start(e.get("start"), date) + timedelta(hours=48):
+                e["status"] = "void"
+                settled += 1
+            continue
+        e["s"] = {st: game.stats.get(st) for st in e["want"] if st in game.stats}
+        e["status"] = "final"
+        settled += 1
+
     for p in h["picks"]:
-        before = p["status"]
-        _grade_leg(p, logs, now)
-        changed += p["status"] != before
-    for par in h["parlays"]:
-        if par["status"] != "pending":
+        if p["status"] != "pending":
             continue
-        for l in par["legs"]:
-            _grade_leg(l, logs, now)
-        st = [l["status"] for l in par["legs"]]
-        if "loss" in st:
-            par["status"] = "loss"
-        elif "pending" in st:
+        e = res.get(result_key(p["league"], p["player_id"], p["date"]))
+        if not e or e["status"] == "pending":
             continue
-        elif all(s == "void" for s in st):
-            par["status"] = "void"
+        if e["status"] == "void" or p["stat"] not in e.get("s", {}):
+            p["status"] = "void"
         else:
-            par["status"] = "win"
-            par["payout_settled"] = round(math.prod(1 / l["cost"] for l in par["legs"] if l["status"] == "win"), 4)
-        if par["status"] != "pending":
-            par["graded_at"] = now.isoformat(timespec="seconds")
-            changed += 1
-    return changed
+            v = e["s"][p["stat"]]
+            p["actual"] = v
+            p["status"] = "win" if (v > p["line"]) == (p["side"] == "YES") else "loss"
+        p["graded_at"] = now.isoformat(timespec="seconds")
+        settled += 1
+
+    # Keep the archive small: drop finished games older than RESULTS_DAYS.
+    cutoff = (now - timedelta(days=RESULTS_DAYS)).date().isoformat()
+    for k in [k for k in res if k.split("|")[2] < cutoff]:
+        del res[k]
+    return settled
 
 
 # --------------------------------------------------------------------- summaries
@@ -184,14 +180,6 @@ def grade(h: dict, now: datetime | None = None, fetch=None) -> int:
 def pick_profit(p: dict) -> float | None:
     if p["status"] == "win":
         return STAKE * (1 - p["cost"]) / p["cost"]
-    if p["status"] == "loss":
-        return -STAKE
-    return 0.0 if p["status"] == "void" else None
-
-
-def parlay_profit(p: dict) -> float | None:
-    if p["status"] == "win":
-        return STAKE * (p["payout_settled"] - 1)
     if p["status"] == "loss":
         return -STAKE
     return 0.0 if p["status"] == "void" else None
@@ -212,17 +200,7 @@ def summary(items: list[dict], profit_fn, prob_key: str) -> dict:
 
 def with_summaries(h: dict) -> dict:
     """The history plus precomputed summaries for the site."""
-    by_target = {}
-    for t in sorted({p["target"] for p in h["parlays"]}):
-        by_target[str(t)] = summary([p for p in h["parlays"] if p["target"] == t], parlay_profit, "p_hit")
-    return {
-        **h, "stake": STAKE,
-        "summary": {
-            "picks": summary(h["picks"], pick_profit, "p_adj"),
-            "parlays": summary(h["parlays"], parlay_profit, "p_hit"),
-            "parlays_by_target": by_target,
-        },
-    }
+    return {**h, "stake": STAKE, "summary": {"picks": summary(h["picks"], pick_profit, "p_adj")}}
 
 
 def save(h: dict, path: str) -> None:

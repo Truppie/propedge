@@ -21,12 +21,9 @@
     </div>
   </header>
 
-  <p class="notice" role="note">
-    <strong>Read before trading:</strong> the model only sees box scores and the sportsbook line. It knows nothing
-    about injuries, lineups or minutes limits — a big edge usually means the market knows something.
-    Rows flagged <span class="flag">news?</span> or <span class="flag">role±</span> deserve a news check.
-    Prices are as of the update time above. Not financial advice.
-  </p>
+  <p class="notice" role="note"><strong>Read before trading:</strong> the model can't see injuries or lineups, so a big edge
+    often means the market knows something (rows flagged <span class="flag">news?</span> or <span class="flag">role±</span>).
+    Prices are as of the update time. Not financial advice.</p>
 
   <nav class="tabs" role="tablist" aria-label="Views">
     <button type="button" role="tab" data-tab="all" class="on" aria-selected="true">All markets</button>
@@ -50,13 +47,12 @@
 
   <section id="tab-parlays" class="tabpanel" hidden>
     <h2 class="tab-h">Parlay history</h2>
-    <p class="muted tab-sub">Every day the site logs the Parlay builder's best parlay at four payouts (2x, 2.7x, 4x, 6x;
-      Kalshi, up to 4 legs, the builder's defaults) and grades it after the games. The builder runs in your browser, so
-      parlays you build yourself aren't recorded.</p>
+    <p class="muted tab-sub">Parlays you mark with <b>Track this parlay</b> in the Parlay builder, graded after their games from
+      ESPN box scores. They're saved in this browser, so they show up on this device only.</p>
     <div id="pr-tiles" class="out"></div>
-    <h3 class="sec-h">Win rate by payout</h3>
-    <div class="table-wrap"><table id="pr-targets" class="mini"></table></div>
-    <h3 class="sec-h">All parlays</h3>
+    <h3 class="sec-h" id="pr-targets-h" hidden>Win rate by payout</h3>
+    <div class="table-wrap" id="pr-targets-wrap" hidden><table id="pr-targets" class="mini"></table></div>
+    <h3 class="sec-h" id="pr-list-h" hidden>Your tracked parlays</h3>
     <div id="pr-list"></div>
   </section>
 
@@ -81,37 +77,39 @@
 
   <section id="tab-parlay" class="tabpanel" hidden>
     <h2 class="tab-h">Parlay builder</h2>
-    <p class="muted tab-sub">Enter the payout you want. It finds the legs that reach it with the highest win chance
-      (one leg per game, so legs don't move together).</p>
-    <form id="pb-form" class="pb-form">
-      <div class="filters">
-        <label class="fld">Payout <input id="pb-target" type="text" value="2.7x" inputmode="decimal" aria-describedby="pb-hint"></label>
-        <label class="fld">Legs <select id="pb-min" aria-label="Minimum legs"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
-          to <select id="pb-legs" aria-label="Maximum legs"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select></label>
-        <div class="seg" role="group" aria-label="League" id="pb-league">
-          <button type="button" data-v="all" class="on">All</button>
-          <button type="button" data-v="nba">NBA</button>
-          <button type="button" data-v="nfl">NFL</button>
-          <button type="button" data-v="nhl">NHL</button>
+    <p class="muted tab-sub">Pick a payout. It finds the legs most likely to get you there, one leg per game so they don't move together.</p>
+    <form id="pb-form" class="pb-card" autocomplete="off">
+      <div class="pb-main">
+        <div class="pb-fields">
+          <label class="f f-target"><span>Payout</span><input id="pb-target" type="text" value="2.7x" inputmode="decimal" aria-describedby="pb-hint"></label>
+          <label class="f"><span>Stake</span><span class="money"><i>$</i><input id="pb-stake" type="number" value="10" min="1" step="1"></span></label>
+          <div class="f"><span>Legs</span><span class="range"><select id="pb-min" aria-label="Minimum legs"><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select><em>to</em><select id="pb-legs" aria-label="Maximum legs"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option></select></span></div>
+          <button type="submit" class="btn primary big">Build parlay</button>
         </div>
-        <label class="fld">Venue <select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
+        <aside id="pb-payout" class="payout-box" aria-live="polite"></aside>
       </div>
-      <div class="filters">
-        <label class="fld">Games <select id="pb-when"><option value="all" selected>Any upcoming</option><option value="today">Today only</option><option value="3">Next 3 days</option></select></label>
-        <label class="fld" title="Every leg must have at least this win chance">Each leg ≥ <select id="pb-minwin">
-          <option value="0" selected>any</option><option value="0.55">55%</option><option value="0.6">60%</option><option value="0.65">65%</option>
-          <option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option></select> to win</label>
-        <label class="fld">Within <select id="pb-tol"><option value="0.02">±2%</option><option value="0.03" selected>±3%</option><option value="0.05">±5%</option><option value="0.1">±10%</option></select> of the payout</label>
-        <label class="fld">Stake $<input id="pb-stake" type="number" value="10" min="1" step="1"></label>
-        <button type="submit" class="btn primary">Build parlay</button>
+      <div class="pb-filters">
+        <div class="f"><span>League</span>
+          <div class="seg" role="group" aria-label="League" id="pb-league">
+            <button type="button" data-v="all" class="on">All</button><button type="button" data-v="nba">NBA</button><button type="button" data-v="nfl">NFL</button><button type="button" data-v="nhl">NHL</button>
+          </div></div>
+        <label class="f"><span>Venue</span><select id="pb-venue"><option value="kalshi" selected>Kalshi</option><option value="polymarket">Polymarket</option><option value="all">Both</option></select></label>
+        <label class="f"><span>Games</span><select id="pb-when"><option value="all" selected>Any upcoming</option><option value="today">Today only</option><option value="3">Next 3 days</option></select></label>
+        <label class="f" title="Every leg must have at least this win chance"><span>Each leg wins at least</span><select id="pb-minwin">
+          <option value="0" selected>Any</option><option value="0.55">55%</option><option value="0.6">60%</option><option value="0.65">65%</option><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option></select></label>
+        <label class="f"><span>Payout accuracy</span><select id="pb-tol"><option value="0.02">±2%</option><option value="0.03" selected>±3%</option><option value="0.05">±5%</option><option value="0.1">±10%</option></select></label>
       </div>
     </form>
-    <p id="pb-hint" class="muted small">Payout accepts 2.7, 2.7x or American odds like +170. In the results, 📌 locks a leg in and ✕ swaps it out; the parlay rebuilds around your choice.</p>
+    <p id="pb-hint" class="muted small">Payout takes 2.7, 2.7x or American odds like +170. On a result, 📌 keeps a leg and ✕ swaps it out.</p>
     <div id="pb-locks" class="locks" hidden></div>
     <div id="pb-out"></div>
-    <p class="muted small">Payout assumes the parlay costs the product of the leg prices (fees included) and that legs
-      from different games are independent. Kalshi combo quotes can differ from that, so compare before buying.
-      Polymarket has no parlay product: there you'd buy each leg on its own, which doesn't compound the same way.</p>
+    <details class="fine"><summary>How payouts and win chances are worked out</summary>
+      <p>Payout is the product of each leg's payout (1 ÷ price, taker fee included). Win chance multiplies each leg's win
+        chance (the model's probability pulled halfway to the market price) and assumes legs in different games are
+        independent. Every leg you add multiplies any model error too, so read long parlays' win chances as rough.
+        Kalshi combo quotes can differ from the product of leg prices, so compare before buying. Polymarket has no parlay
+        product: there you'd buy each leg on its own, which doesn't compound the same way.</p>
+    </details>
   </section>
 
   <section id="tab-all" class="tabpanel">

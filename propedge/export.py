@@ -130,11 +130,13 @@ def export(a, run_scan) -> int:
     from . import history
     hist_in = getattr(a, "history", None) or os.path.join(out, "history.json")
     h = history.load(hist_in)
-    n_picks, n_parlays = history.log_new(h, mm, rows)
+    n_picks = history.log_picks(h, mm)
+    n_watch = history.watch_results(h, rows)
     n_graded = history.grade(h)
     history.save(history.with_summaries(h), os.path.join(out, "history.json"))
-    print(f"History: {n_picks} new picks, {n_parlays} new parlays, {n_graded} newly graded "
-          f"({len(h['picks'])} picks, {len(h['parlays'])} parlays tracked)")
+    finals = sum(e["status"] == "final" for e in h["results"].values())
+    print(f"History: {n_picks} new picks, {n_graded} newly settled, {n_watch} new player-games watched "
+          f"({len(h['picks'])} picks, {finals}/{len(h['results'])} player-games with final stats)")
     print(f"Wrote {len(rows)} markets and {len(fresh)} player files to {out}")
     return 0
 

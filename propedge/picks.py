@@ -197,7 +197,7 @@ def parlay_candidates(rows: list[dict], leagues=None, venues=None, rules: dict =
 
 
 def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: int = 2, tol: float = 0.05,
-                  leagues=None, venues=None, k: int = 3, beam: int = 3000, min_leg_win: float = 0.0,
+                  leagues=None, venues=None, k: int = 3, beam: int | None = None, min_leg_win: float = 0.0,
                   dates=None, now: datetime | None = None, locked=(), excluded=(), max_shared: int = 1) -> list[dict]:
     """Parlays whose payout is within ±tol of `target`, ranked by win chance at that payout.
 
@@ -242,7 +242,11 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
     finals = []
     if len(lock_legs) >= min_legs and lo <= base_w <= hi:
         finals.append(states[0])
+    w_min = min((c["w"] for c in cands), default=0.0)
+    w_max = max((c["w"] for c in cands), default=0.0)
     for depth in range(len(lock_legs) + 1, max_legs + 1):
+        need = max(min_legs - depth, 0)      # legs still required after this one
+        room = max_legs - depth              # legs still allowed after this one
         nxt = []
         for se, sw, idx, gs, ps in states:
             start = idx[-1] + 1 if idx else 0
@@ -251,13 +255,17 @@ def build_parlays(rows: list[dict], target: float, max_legs: int = 4, min_legs: 
                 w = sw + c["w"]
                 if w > hi or c["g"] in gs or c["pl"] in ps:
                     continue
+                # prune partial parlays that can no longer land in the payout window
+                if w + need * w_min > hi or w + room * w_max < lo:
+                    continue
                 st = (se + c["e"], w, idx + (j,), gs | {c["g"]}, ps | {c["pl"]})
                 nxt.append(st)
                 if depth >= min_legs and lo <= w <= hi:
                     finals.append(st)
-        # keep states most likely to finish well: high edge, and still room to reach the target
-        nxt.sort(key=lambda s: s[0] - 0.02 * abs(lt - s[1]), reverse=True)
-        states = nxt[:beam]
+        # keep states most likely to finish well: high edge, and on pace for the target
+        pace = lt * depth / min_legs if depth < min_legs else lt
+        nxt.sort(key=lambda s: s[0] - 0.02 * abs(pace - s[1]), reverse=True)
+        states = nxt[:beam or (2500 if max_legs <= 6 else 1000)]
         if not states:
             break
 
