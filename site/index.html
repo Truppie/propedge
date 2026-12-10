@@ -32,7 +32,33 @@
     <button type="button" role="tab" data-tab="all" class="on" aria-selected="true">All markets</button>
     <button type="button" role="tab" data-tab="mm" class="mm-tab" aria-selected="false">MONEY MAKERS</button>
     <button type="button" role="tab" data-tab="parlay" aria-selected="false">Parlay builder</button>
+    <button type="button" role="tab" data-tab="picks" aria-selected="false">Pick history</button>
+    <button type="button" role="tab" data-tab="parlays" aria-selected="false">Parlay history</button>
   </nav>
+
+  <section id="tab-picks" class="tabpanel" hidden>
+    <h2 class="tab-h">Pick history</h2>
+    <p class="muted tab-sub" id="ph-sub">How every MONEY MAKERS pick did, at the price it was shown when it first appeared.</p>
+    <div id="ph-tiles" class="out"></div>
+    <figure class="chart" id="ph-chart-wrap" hidden>
+      <figcaption><span class="title">Profit over time, $10 per pick</span></figcaption>
+      <div id="ph-chart" class="plot"></div>
+    </figure>
+    <h3 class="sec-h">All picks</h3>
+    <div class="table-wrap"><table id="ph-table" class="mini"></table></div>
+  </section>
+
+  <section id="tab-parlays" class="tabpanel" hidden>
+    <h2 class="tab-h">Parlay history</h2>
+    <p class="muted tab-sub">Every day the site logs the Parlay builder's best parlay at four payouts (2x, 2.7x, 4x, 6x;
+      Kalshi, up to 4 legs, the builder's defaults) and grades it after the games. The builder runs in your browser, so
+      parlays you build yourself aren't recorded.</p>
+    <div id="pr-tiles" class="out"></div>
+    <h3 class="sec-h">Win rate by payout</h3>
+    <div class="table-wrap"><table id="pr-targets" class="mini"></table></div>
+    <h3 class="sec-h">All parlays</h3>
+    <div id="pr-list"></div>
+  </section>
 
   <section id="tab-mm" class="tabpanel" hidden>
     <h2 class="tab-h">MONEY MAKERS</h2>

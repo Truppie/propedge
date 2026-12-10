@@ -637,6 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("export", help="write JSON data for the static website (site/)")
     p.add_argument("--out", default="site/data", help="output folder (default site/data)")
+    p.add_argument("--history", help="pick-history JSON to continue from (default: <out>/history.json)")
     p.add_argument("--league", "-l", choices=LEAGUE_CHOICES + ["all"], default="all")
     p.add_argument("--venue", "-v", choices=["kalshi", "polymarket", "all"], default="all")
     p.add_argument("--min-games", type=int, default=5)

@@ -49,7 +49,7 @@
       $("#updated").title = new Date(d.meta.generated_at).toLocaleString();
       fillSelects(); render(); renderMM();
       const h = location.hash.slice(1);
-      if (h === "mm" || h === "parlay") showTab(h); else readHash();
+      if (["mm", "parlay", "picks", "parlays"].includes(h)) showTab(h); else readHash();
     })
     .catch((e) => {
       $("#updated").textContent = "No data yet";
@@ -380,6 +380,7 @@
   function showTab(t) {
     $$(".tabs button").forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
     $$(".tabpanel").forEach((p) => (p.hidden = p.id !== `tab-${t}`));
+    if (t === "picks" || t === "parlays") loadHistory();
     if (!location.hash.startsWith("#p=")) history.replaceState(null, "", t === "all" ? location.pathname : `#${t}`);
   }
   $(".tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) showTab(b.dataset.tab); });
@@ -523,6 +524,100 @@
             <td><a href="${esc(l.r.url)}" target="_blank" rel="noopener">${venueName(l.r.venue)} ↗</a></td></tr>`).join("")}</tbody></table></div>
       </div>`).join("");
   });
+
+
+  // ---------------------------------------------------------------- history tabs
+  const ST = { win: "✓ Won", loss: "✗ Lost", void: "– Void", pending: "… Pending" };
+  const stBadge = (st) => `<span class="st ${st}"><i></i>${ST[st] || st}</span>`;
+  const money = (x) => (x == null ? "–" : `${x < 0 ? "−" : x > 0 ? "+" : ""}$${Math.abs(x).toFixed(2)}`);
+  const pickProfit = (p, stake) => (p.status === "win" ? stake * (1 - p.cost) / p.cost : p.status === "loss" ? -stake : p.status === "void" ? 0 : null);
+  const legText = (l) => `${esc(l.player)} ${l.side === "YES" ? "OVER" : "UNDER"} ${fmtN(l.line)} ${esc(label(l.league, l.stat))}`;
+
+  function sumTiles(s, what) {
+    if (!s || !s.n) return "";
+    const rec = `${s.wins}–${s.losses}${s.voids ? ` <span class="muted">(${s.voids} void)</span>` : ""}`;
+    return [
+      tile("Record", rec, `${s.pending} pending · ${s.n} ${what} logged`),
+      tile("Win rate", s.win_rate == null ? "–" : pct(s.win_rate), s.expected_win_rate == null ? "after the first results" : `model expected ${pct(s.expected_win_rate)}`),
+      tile(`Profit ($10 each)`, `<span class="${s.profit > 0 ? "pos" : s.profit < 0 ? "neg" : ""}">${money(s.profit)}</span>`, s.graded ? `on ${s.graded} graded` : "nothing graded yet"),
+      tile("ROI", s.roi == null ? "–" : `<span class="${s.roi > 0 ? "pos" : "neg"}">${s.roi > 0 ? "+" : ""}${(100 * s.roi).toFixed(1)}%</span>`, "profit ÷ amount staked"),
+    ].join("");
+  }
+
+  function renderHistory(h) {
+    const stake = h.stake || 10;
+    const started = new Date(h.started).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    // ---- picks
+    const ps = h.summary.picks;
+    $("#ph-sub").textContent = `How every MONEY MAKERS pick did, at the price shown when it first appeared. Tracking since ${started}. Picks are graded from ESPN box scores a few hours after each game; a player who doesn't play voids the pick.`;
+    $("#ph-tiles").innerHTML = sumTiles(ps, "picks") || `<div class="empty">No picks logged yet. They appear here the first time they show up on MONEY MAKERS.</div>`;
+    const picks = h.picks.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.logged_at || "").localeCompare(a.logged_at || ""));
+    $("#ph-table").innerHTML = picks.length ? `<thead><tr><th>Game date</th><th>Pick</th><th>Venue</th><th class="num">Price</th><th class="num">Win chance</th><th class="num">Result</th><th>Status</th><th class="num">P/L ($10)</th></tr></thead><tbody>${
+      picks.map((p) => `<tr><td>${dshort(p.date)}</td><td>${legText(p)}<br><span class="muted">${p.league.toUpperCase()} · ${esc(p.game || "")}</span></td>
+        <td>${venueName(p.venue)}</td><td class="num">${p.side} ${cents(p.cost)}</td><td class="num">${pct(p.p_adj)}</td>
+        <td class="num">${p.actual == null ? "–" : fmtN(p.actual)}</td><td>${stBadge(p.status)}</td>
+        <td class="num ${pickProfit(p, stake) > 0 ? "pos" : pickProfit(p, stake) < 0 ? "neg" : ""}">${money(pickProfit(p, stake))}</td></tr>`).join("")}</tbody>` : "";
+    // cumulative profit chart (graded picks, in game-date order)
+    const graded = h.picks.filter((p) => p.status === "win" || p.status === "loss")
+      .sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.graded_at || "").localeCompare(b.graded_at || ""));
+    $("#ph-chart-wrap").hidden = graded.length < 2;
+    if (graded.length >= 2) { W = Math.max(300, Math.min(1200, Math.round($("#ph-chart").clientWidth || 640))); $("#ph-chart").innerHTML = profitChart(graded, stake); bindTips(); }
+
+    // ---- parlays
+    const pr = h.summary.parlays;
+    $("#pr-tiles").innerHTML = sumTiles(pr, "parlays") || `<div class="empty">No parlays logged yet. The first ones are logged on the next update.</div>`;
+    const bt = h.summary.parlays_by_target || {};
+    const keys = Object.keys(bt).sort((a, b) => +a - +b);
+    $("#pr-targets").innerHTML = keys.length ? `<thead><tr><th>Payout</th><th class="num">Logged</th><th class="num">Record</th><th class="num">Win rate</th><th class="num">Model expected</th><th class="num">Market implied</th><th class="num">Profit ($10)</th><th class="num">ROI</th></tr></thead><tbody>${
+      keys.map((k) => { const s = bt[k];
+        return `<tr><td><b>${(+k).toFixed(1)}x</b></td><td class="num">${s.n}</td><td class="num">${s.wins}–${s.losses}${s.pending ? ` <span class="muted">(${s.pending} pending)</span>` : ""}</td>
+          <td class="num">${s.win_rate == null ? "–" : pct(s.win_rate)}</td><td class="num">${s.expected_win_rate == null ? "–" : pct(s.expected_win_rate)}</td>
+          <td class="num">${pct(1 / +k)}</td>
+          <td class="num ${s.profit > 0 ? "pos" : s.profit < 0 ? "neg" : ""}">${money(s.profit)}</td><td class="num">${s.roi == null ? "–" : `${s.roi > 0 ? "+" : ""}${(100 * s.roi).toFixed(1)}%`}</td></tr>`; }).join("")}</tbody>` : "";
+    const parl = h.parlays.slice().sort((a, b) => b.day.localeCompare(a.day) || a.target - b.target);
+    $("#pr-list").innerHTML = parl.map((p) => {
+      const prof = p.status === "win" ? stake * (p.payout_settled - 1) : p.status === "loss" ? -stake : p.status === "void" ? 0 : null;
+      return `<details class="prl"><summary>${stBadge(p.status)} <b>${dshort(p.day)}</b> <span>${(+p.target).toFixed(1)}x target · pays <b>${(p.payout_settled || p.payout).toFixed(2)}x</b></span>
+        <span class="muted">${p.legs.length} legs · win chance ${pct(p.p_hit)}</span> <span class="${prof > 0 ? "pos" : prof < 0 ? "neg" : ""}">${money(prof)}</span></summary>
+        <div class="table-wrap"><table class="mini"><thead><tr><th>Leg</th><th>Game</th><th class="num">Price</th><th class="num">Result</th><th>Status</th></tr></thead><tbody>${
+          p.legs.map((l) => `<tr><td>${legText(l)}</td><td>${l.league.toUpperCase()} ${dshort(l.date)} ${esc(l.game || "")}</td><td class="num">${l.side} ${cents(l.cost)}</td>
+            <td class="num">${l.actual == null ? "–" : fmtN(l.actual)}</td><td>${stBadge(l.status)}</td></tr>`).join("")}</tbody></table></div></details>`;
+    }).join("");
+  }
+
+  function profitChart(graded, stake) {
+    let cum = 0;
+    const pts = [{ x: 0, y: 0 }].concat(graded.map((p, i) => ({ x: i + 1, y: (cum += pickProfit(p, stake)), p })));
+    const ys = pts.map((d) => d.y), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys);
+    const iw = W - M.l - M.r, ih = H - M.t - M.b;
+    const span = hi - lo || 1;
+    const t = niceTicks(span);
+    const stepT = t[1] || span;
+    const yLo = Math.floor(lo / stepT) * stepT, yHi = Math.ceil(hi / stepT) * stepT || stepT;
+    const x = (i) => M.l + (i / (pts.length - 1)) * iw, y = (v) => M.t + ih - ((v - yLo) / (yHi - yLo)) * ih;
+    let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Cumulative profit by pick">`;
+    for (let v = yLo; v <= yHi + 1e-9; v += stepT) s += `<line class="grid" x1="${M.l}" x2="${W - M.r}" y1="${y(v)}" y2="${y(v)}"/><text x="${M.l - 6}" y="${y(v) + 4}" text-anchor="end">${v < 0 ? "−" : ""}$${Math.abs(v).toFixed(0)}</text>`;
+    s += `<line class="zero" x1="${M.l}" x2="${W - M.r}" y1="${y(0)}" y2="${y(0)}"/>`;
+    s += `<path class="pl-line" d="${pts.map((d, i) => `${i ? "L" : "M"}${x(d.x)},${y(d.y)}`).join(" ")}"/>`;
+    const colW = iw / (pts.length - 1);
+    pts.slice(1).forEach((d) => {
+      const tip = `${dshort(d.p.date)} ${d.p.player} ${d.p.side === "YES" ? "over" : "under"} ${fmtN(d.p.line)}: ${ST[d.p.status]} · total ${money(d.y)}`;
+      s += `<g class="col" data-tip="${esc(tip)}"><rect class="hit" x="${x(d.x) - colW / 2}" y="${M.t}" width="${colW}" height="${ih}"></rect>${pts.length <= 60 ? `<circle class="pl-dot bar" cx="${x(d.x)}" cy="${y(d.y)}" r="4"></circle>` : ""}</g>`;
+    });
+    const last = pts[pts.length - 1];
+    s += `<text class="line-label" x="${x(last.x)}" y="${y(last.y) - 10}" text-anchor="end">${money(last.y)}</text>`;
+    s += `<text x="${M.l}" y="${H - 8}">first pick</text><text x="${W - M.r}" y="${H - 8}" text-anchor="end">pick ${graded.length}</text>`;
+    return s + "</svg>";
+  }
+
+  let historyLoaded = false;
+  function loadHistory() {
+    if (historyLoaded) return; historyLoaded = true;
+    fetch("data/history.json", { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((h) => {
+      if (!h) { $("#ph-tiles").innerHTML = $("#pr-tiles").innerHTML = `<div class="empty">No history yet. It starts with the next update.</div>`; return; }
+      renderHistory(h);
+    }).catch(() => { historyLoaded = false; });
+  }
 
   // ---------------------------------------------------------------- tooltips
   const tip = $("#tip");

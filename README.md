@@ -43,6 +43,29 @@ The site appears at `https://<your-username>.github.io/<repo-name>/` and then re
 * **Inactive repos:** GitHub pauses schedules in a public repo after 60 days with no commits. Re-enable them on the Actions tab.
 * **If a run fails** (say one venue's API is down), the last good version stays online. A single venue or league failing is skipped with a warning; it doesn't fail the run.
 
+### Track record (Pick history and Parlay history tabs)
+
+Every update logs each new MONEY MAKERS pick, at the price shown when it first appeared. Once a
+day it also logs the Parlay builder's best parlay at 2x, 2.7x, 4x and 6x (Kalshi, up to 4 legs).
+Results are graded from ESPN box scores a few hours after each game:
+
+* A player who doesn't play voids the pick.
+* In a parlay, void legs drop out and the payout shrinks to the remaining legs.
+
+The record is a single `history.json` kept on a separate `history` branch, which the workflow
+updates. Delete that branch to reset the record. Locally, it lives at `site/data/history.json`.
+
+The tabs show:
+
+* the win–loss record
+* the win rate next to what the model expected
+* profit at $10 per pick or parlay
+* ROI
+* win rates by payout
+
+There's no free archive of past prop prices, so the record starts the day this went live. Give it
+a few weeks before reading much into it.
+
 ### Preview locally
 
 ```bash

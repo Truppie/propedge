@@ -187,3 +187,20 @@ table { border-collapse: collapse; width: 100%; }
 .parlay .sum { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--text-secondary); margin-bottom: 8px; }
 .parlay .sum b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .parlay .mini td:first-child { white-space: normal; }
+
+/* History tabs */
+.sec-h { font-size: 15px; margin: 20px 0 8px; }
+.st { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; font-size: 12px; white-space: nowrap; }
+.st i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.st.win { color: var(--pos); } .st.win i { background: #0aac23; }
+.st.loss { color: var(--neg); } .st.loss i { background: #dc3c3d; }
+.st.void, .st.pending { color: var(--text-secondary); } .st.void i, .st.pending i { background: var(--axis); }
+.prl { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+.prl summary { cursor: pointer; padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.prl summary b { font-variant-numeric: tabular-nums; }
+.prl .table-wrap { border: 0; border-top: 1px solid var(--grid); border-radius: 0 0 10px 10px; }
+.plot .pl-line { fill: none; stroke: var(--over); stroke-width: 2; }
+.plot .pl-dot { fill: var(--over); stroke: var(--surface-1); stroke-width: 2; }
+.plot .zero { stroke: var(--axis); stroke-width: 1; }
+.mini th.num { text-align: right; }
+@media (max-width: 640px) { .tabs { flex-wrap: wrap; overflow-x: visible; } .tabs button { padding: 8px 10px; } }

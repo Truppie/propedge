@@ -125,6 +125,16 @@ def export(a, run_scan) -> int:
     }
     with open(os.path.join(out, "props.json"), "w") as f:
         json.dump({"meta": meta, "rows": rows}, f, separators=(",", ":"))
+
+    # Track record: log new picks/parlays, grade finished games, publish for the site.
+    from . import history
+    hist_in = getattr(a, "history", None) or os.path.join(out, "history.json")
+    h = history.load(hist_in)
+    n_picks, n_parlays = history.log_new(h, mm, rows)
+    n_graded = history.grade(h)
+    history.save(history.with_summaries(h), os.path.join(out, "history.json"))
+    print(f"History: {n_picks} new picks, {n_parlays} new parlays, {n_graded} newly graded "
+          f"({len(h['picks'])} picks, {len(h['parlays'])} parlays tracked)")
     print(f"Wrote {len(rows)} markets and {len(fresh)} player files to {out}")
     return 0
 

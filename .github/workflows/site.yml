@@ -10,7 +10,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write    # to save the pick history on the `history` branch
   pages: write
   id-token: write
 
@@ -43,8 +43,39 @@ jobs:
           key: propedge-${{ github.run_id }}
           restore-keys: propedge-
 
+      # The track record lives in history.json on its own `history` branch (keeps main clean).
+      - name: Load pick history
+        run: |
+          if git fetch --depth=1 origin history 2>/dev/null; then
+            git show FETCH_HEAD:history.json > "$RUNNER_TEMP/history.json"
+          else
+            echo "No history branch yet; starting a new track record."
+          fi
+
       - name: Build data
-        run: python -m propedge export --out site/data
+        run: |
+          if [ -f "$RUNNER_TEMP/history.json" ]; then
+            python -m propedge export --out site/data --history "$RUNNER_TEMP/history.json"
+          else
+            python -m propedge export --out site/data
+          fi
+
+      - name: Save pick history
+        continue-on-error: true   # a failed save shouldn't stop the site from publishing
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin history 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/hist" FETCH_HEAD
+            cd "$RUNNER_TEMP/hist" && git checkout -q -B history
+          else
+            git worktree add --detach "$RUNNER_TEMP/hist"
+            cd "$RUNNER_TEMP/hist" && git checkout -q --orphan history && git rm -rq --cached . && git clean -fdxq
+          fi
+          cp "$GITHUB_WORKSPACE/site/data/history.json" history.json
+          git add history.json
+          git diff --cached --quiet || git commit -q -m "Update pick history"
+          git push -q origin history
 
       - uses: actions/upload-pages-artifact@v3
         with:
